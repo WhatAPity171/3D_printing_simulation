@@ -1,0 +1,23 @@
+SimulationTime 500
+SimulationStepTime 50
+Conductivity 25
+Alfa 300
+Tot 1200
+InitialTemp 100, 100, 100, 100, 100, 100, 100, 100
+Density 7800
+SpecificHeat 700
+Nodes number 8
+Elements number 1
+*Node
+ 1, 0.0, 0.0, 0.0
+ 2, 0.1, 0.0, 0.0
+ 3, 0.1, 0.1, 0.0
+ 4, 0.0, 0.1, 0.0
+ 5, 0.0, 0.0, 0.1
+ 6, 0.1, 0.0, 0.1
+ 7, 0.1, 0.1, 0.1
+ 8, 0.0, 0.1, 0.1
+*Element, type=DC3D8
+ 1, 1, 2, 3, 4, 5, 6, 7, 8
+*BC
+1, 2, 3, 4, 5, 6, 7, 8
