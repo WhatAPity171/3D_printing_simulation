@@ -1,7 +1,9 @@
 from read_data_3D import reading_data
 from MES_Classes_3D import *
 import numpy as np
+from pathlib import Path
 
+BASE_DIR = Path(__file__).resolve().parent
 
 def reset_matrices(glob: GlobalData, g: Grid):
     glob.MatrixH[:, :] = 0.0
@@ -18,8 +20,8 @@ def main():
     glob = GlobalData(npc)
     g = Grid()
 
-    # filename = "Test1_2_2_2.txt"
-    filename = "Test2_3_3_3.txt"
+    #filename = BASE_DIR / "Test1_2_2_2.txt"
+    filename = BASE_DIR / "Test2_3_3_3.txt"
 
     if not reading_data(filename, glob, g):
         return
