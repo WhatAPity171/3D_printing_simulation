@@ -1,5 +1,5 @@
 from read_data_3D import reading_data
-from MES_Classes_3D import *
+from mes_classes_3D import *
 import numpy as np
 ##### Right now it's just main, but in a function. Later it will be changed to be single time step of the simulation.
 def reset_matrices(glob: GlobalData, g: Grid):

@@ -1,4 +1,4 @@
-from GaussLegendre import *
+from gauss_legendre import *
 import numpy as np
 
 # Numeracja węzłów HEX8 (lokalnie ξ,η,ζ ∈ [-1,1]):

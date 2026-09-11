@@ -1,5 +1,5 @@
 from read_data_3D import reading_data
-from MES_Classes_3D import *
+from mes_classes_3D import *
 import numpy as np
 from pathlib import Path
 
