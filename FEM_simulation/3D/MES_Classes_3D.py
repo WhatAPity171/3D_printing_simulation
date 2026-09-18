@@ -1,7 +1,7 @@
 from gauss_legendre import *
 import numpy as np
 
-# Numeracja węzłów HEX8 (lokalnie ξ,η,ζ ∈ [-1,1]):
+# Node numbering for the HEX8 element (locally ξ,η,ζ ∈ [-1,1]):
 #        8 ------- 7
 #       /|        /|
 #      / |       / |
@@ -23,14 +23,14 @@ HEX_SIGNS = [
     (-1,  1,  1),
 ]
 
-# Indeksy 0-based węzłów na ścianach (kolejność CCW patrząc z zewnątrz)
+# 0-based node indices on the faces (CCW order looking outward)
 FACE_NODES = [
-    [0, 1, 2, 3],  # 0 dolna  ζ = -1
-    [1, 2, 6, 5],  # 1 prawa  ξ = +1
-    [4, 5, 6, 7],  # 2 górna  ζ = +1
-    [0, 3, 7, 4],  # 3 lewa   ξ = -1
-    [0, 1, 5, 4],  # 4 przód  η = -1
-    [3, 2, 6, 7],  # 5 tył    η = +1
+    [0, 1, 2, 3],  # 0 bottom  ζ = -1
+    [1, 2, 6, 5],  # 1 right  ξ = +1
+    [4, 5, 6, 7],  # 2 top  ζ = +1
+    [0, 3, 7, 4],  # 3 left   ξ = -1
+    [0, 1, 5, 4],  # 4 front  η = -1
+    [3, 2, 6, 7],  # 5 back    η = +1
 ]
 
 
@@ -105,7 +105,7 @@ class Surface:
         self.weights = []
 
         points = []
-        # punkty Gaussa na ścianie w (ξ,η,ζ)
+        # Gauss points on the face in (ξ,η,ζ)
         if wall == 0:  # dolna ζ = -1
             for a in params.points:
                 for b in params.points:
@@ -131,7 +131,7 @@ class Surface:
                 for b in params.points:
                     points.append((a, 1.0, b))
 
-        # wagi 2D: iloczyn wag w obu kierunkach na ścianie
+        # weights for the 2D integration on the face
         self.weights = [
             wx * wy
             for wx in params.weights
