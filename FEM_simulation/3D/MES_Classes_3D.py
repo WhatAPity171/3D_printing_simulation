@@ -25,12 +25,22 @@ HEX_SIGNS = [
 
 # 0-based node indices on the faces (CCW order looking outward)
 FACE_NODES = [
-    [0, 1, 2, 3],  # 0 bottom  ζ = -1
-    [1, 2, 6, 5],  # 1 right  ξ = +1
-    [4, 5, 6, 7],  # 2 top  ζ = +1
-    [0, 3, 7, 4],  # 3 left   ξ = -1
-    [0, 1, 5, 4],  # 4 front  η = -1
-    [3, 2, 6, 7],  # 5 back    η = +1
+    [0, 1, 2, 3],  # 0 bottom  ζ = -1 → neighbor ez-1
+    [1, 2, 6, 5],  # 1 right  ξ = +1 → neighbor ex+1
+    [4, 5, 6, 7],  # 2 top  ζ = +1 → neighbor ez+1
+    [0, 3, 7, 4],  # 3 left   ξ = -1 → neighbor ex-1
+    [0, 1, 5, 4],  # 4 front  η = -1 → neighbor ey-1
+    [3, 2, 6, 7],  # 5 back    η = +1 → neighbor ey+1
+]
+
+# neighbor cell offset (dex, dey, dez) for each face
+FACE_NEIGHBOR = [
+    (0, 0, -1),
+    (1, 0, 0),
+    (0, 0, 1),
+    (-1, 0, 0),
+    (0, -1, 0),
+    (0, 1, 0),
 ]
 
 
@@ -40,6 +50,9 @@ class Node:
         self.x = x
         self.y = y
         self.z = z
+
+    def print_node(self):
+        print(f"Node {self.i}: ({self.x}, {self.y}, {self.z})")
 
 
 class GlobalData:
@@ -62,7 +75,7 @@ class GlobalData:
 
 
 class ElemUniv:
-    """Element uniwersalny HEX8 w układzie lokalnym [-1,1]^3."""
+    # Universal element HEX8 in the local [-1,1]^3 system
 
     def __init__(self, npc):
         self.npc = npc ** 3
@@ -93,7 +106,7 @@ class ElemUniv:
 
 
 class Surface:
-    """Całkowanie Hbc i P na ścianie HEX8 (kwadrat w lokalnych 2D)."""
+    # Hbc and P integration on the face of the HEX8 element
 
     def __init__(self, wall, glob: GlobalData):
         self.npc = glob.npc
@@ -106,27 +119,27 @@ class Surface:
 
         points = []
         # Gauss points on the face in (ξ,η,ζ)
-        if wall == 0:  # dolna ζ = -1
+        if wall == 0:  # bottom ζ = -1
             for a in params.points:
                 for b in params.points:
                     points.append((a, b, -1.0))
-        elif wall == 1:  # prawa ξ = +1
+        elif wall == 1:  # right ξ = +1
             for a in params.points:
                 for b in params.points:
                     points.append((1.0, a, b))
-        elif wall == 2:  # górna ζ = +1
+        elif wall == 2:  # top ζ = +1
             for a in params.points:
                 for b in params.points:
                     points.append((a, b, 1.0))
-        elif wall == 3:  # lewa ξ = -1
+        elif wall == 3:  # left ξ = -1
             for a in params.points:
                 for b in params.points:
                     points.append((-1.0, a, b))
-        elif wall == 4:  # przód η = -1
+        elif wall == 4:  # front η = -1
             for a in params.points:
                 for b in params.points:
                     points.append((a, -1.0, b))
-        elif wall == 5:  # tył η = +1
+        elif wall == 5:  # back η = +1
             for a in params.points:
                 for b in params.points:
                     points.append((a, 1.0, b))
@@ -156,6 +169,106 @@ class Grid:
         self.nodes = []
         self.elems = []
         self.BC = []
+        # structured mesh metadata (set by MeshGenerator)
+        self.width_x = 0.0
+        self.width_y = 0.0
+        self.width_z = 0.0
+        self.full_width_x = 0.0
+        self.full_width_y = 0.0
+        self.full_width_z = 0.0
+        self.nx = 0  # node counts
+        self.ny = 0
+        self.nz = 0
+
+    def _n_elems(self):
+        return int(self.nx) - 1, int(self.ny) - 1, int(self.nz) - 1
+
+    def element_index(self, ex, ey, ez):
+        nex, ney, _ = self._n_elems()
+        return ez * (ney * nex) + ey * nex + ex
+
+    def find_element(self, x, y, z):
+        nex, ney, nez = self._n_elems()
+        if nex <= 0 or ney <= 0 or nez <= 0:
+            return None
+        if (
+            x < 0.0 or y < 0.0 or z < 0.0
+            or x > self.full_width_x
+            or y > self.full_width_y
+            or z > self.full_width_z
+        ):
+            return None
+
+        ex = int(x / self.width_x)
+        ey = int(y / self.width_y)
+        ez = int(z / self.width_z)
+        if ex >= nex:
+            ex = nex - 1
+        if ey >= ney:
+            ey = ney - 1
+        if ez >= nez:
+            ez = nez - 1
+        return self.elems[self.element_index(ex, ey, ez)]
+
+    def compute_boundary_conditions(self, active_elements=None, glob=None):
+        if active_elements is None:
+            active_elements = [e for e in self.elems if e.is_active()]
+
+        cell_map = {(e.ex, e.ey, e.ez): e for e in active_elements}
+        bc_nodes = set()
+
+        for elem in active_elements:
+            for local_ids, (dex, dey, dez) in zip(FACE_NODES, FACE_NEIGHBOR):
+                neighbor_key = (elem.ex + dex, elem.ey + dey, elem.ez + dez)
+                if neighbor_key not in cell_map:
+                    for li in local_ids:
+                        bc_nodes.add(elem.ID[li])
+
+        self.BC = sorted(bc_nodes)
+        if glob is not None:
+            glob.BC = self.BC
+        return self.BC
+
+    def write_abaqus(self, path, active_only=True):
+        from pathlib import Path
+
+        elements = (
+            [e for e in self.elems if e.is_active()]
+            if active_only
+            else list(self.elems)
+        )
+        if not elements:
+            raise ValueError("No elements to write (none are active).")
+
+        bc_out = self.compute_boundary_conditions(elements)
+
+        path = Path(path)
+        with path.open("w", encoding="utf-8") as f:
+            f.write(f"Nodes number {self.nNode}\n")
+            f.write(f"Elements number {len(elements)}\n")
+            f.write("*Node\n")
+            for n in self.nodes:
+                f.write(f" {n.i}, {n.x}, {n.y}, {n.z}\n")
+            f.write("*Element, type=DC3D8\n")
+            for e in elements:
+                ids = ", ".join(str(nid) for nid in e.ID)
+                f.write(f" {e.i}, {ids}\n")
+            f.write("*BC\n")
+            f.write(", ".join(str(nid) for nid in bc_out) + "\n")
+        return bc_out
+
+    def print_grid(self):
+        print(f"Grid size: {self.nNode} nodes, {self.nElem} elements, BC={len(self.BC)}")
+        for node in self.nodes:
+            node.print_node()
+        for elem in self.elems:
+            elem.print_element()
+        if self.BC:
+            print("BC nodes:", self.BC)
+
+    def attach_glob(self, glob: "GlobalData"):
+        for elem in self.elems:
+            elem.attach_glob(glob)
 
 
 class Jakobian:
@@ -174,16 +287,45 @@ class Jakobian:
 
 
 class Element:
-    def __init__(self, glob: GlobalData):
+    def __init__(self, glob: GlobalData = None, i=0, ID=None, ex=0, ey=0, ez=0, active=False):
+        self.i = i
+        self.ID = list(ID) if ID is not None else []
+        self.ex = ex
+        self.ey = ey
+        self.ez = ez
+        self.active = active
+        self.glob = None
+        self.npc = 0
+        self.Jakobian = []
+        self.H = np.zeros((8, 8))
+        self.P = np.zeros(8)
+        self.C = np.zeros((8, 8))
+        if glob is not None:
+            self.attach_glob(glob)
+
+    def attach_glob(self, glob: GlobalData):
+        self.glob = glob
         self.npc = glob.npc ** 3
-        self.ID = []
         self.Jakobian = [Jakobian() for _ in range(self.npc)]
         self.H = np.zeros((8, 8))
         self.P = np.zeros(8)
         self.C = np.zeros((8, 8))
-        self.glob = glob
+
+    def activate(self):
+        self.active = True
+
+    def deactivate(self):
+        self.active = False
+
+    def is_active(self):
+        return self.active
+
+    def print_element(self):
+        print(f"Element {self.i}: {self.ID} cell=({self.ex},{self.ey},{self.ez}) active={self.active}")
 
     def obliczJakobiany(self, grid):
+        if self.glob is None:
+            raise ValueError("Element has no GlobalData — call attach_glob first.")
         mapping = {n.i: n for n in grid.nodes}
         nodes = [mapping[i] for i in self.ID]
         univ = self.glob.elemUniv
@@ -208,7 +350,7 @@ class Element:
             self.Jakobian[i].obliczJ1()
 
     def _detJ_sciany(self, wall, grid):
-        """Jakobian powierzchniowy ||∂r/∂a × ∂r/∂b|| dla prostopadłościennej ściany."""
+        # Surface Jacobian ||∂r/∂a × ∂r/∂b|| for the rectangular wall
         ids = FACE_NODES[wall]
         n0 = grid.nodes[self.ID[ids[0]] - 1]
         n1 = grid.nodes[self.ID[ids[1]] - 1]
@@ -216,7 +358,7 @@ class Element:
 
         a = np.array([n1.x - n0.x, n1.y - n0.y, n1.z - n0.z])
         b = np.array([n3.x - n0.x, n3.y - n0.y, n3.z - n0.z])
-        # parametry lokalne ściany ∈ [-1,1]^2 → skalowanie /2 na każdy kierunek
+        # local parameters of the wall ∈ [-1,1]^2 → scaling /2 on each direction
         return np.linalg.norm(np.cross(a, b)) / 4.0
 
     def obliczHbc(self, glob: GlobalData, grid: Grid):

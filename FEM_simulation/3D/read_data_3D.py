@@ -1,4 +1,4 @@
-from MES_Classes_3D import *
+from mes_classes_3D import *
 
 
 def reading_data(filename, data, g):
@@ -82,6 +82,8 @@ def reading_data(filename, data, g):
                 ids = [int(p) for p in parts[1:9]]
                 elem = Element(data)
                 elem.ID = ids
+                elem.i = int(parts[0])
+                elem.active = True
                 g.elems.append(elem)
         i = i + 1
 
