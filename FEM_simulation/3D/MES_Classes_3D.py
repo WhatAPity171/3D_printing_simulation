@@ -74,6 +74,10 @@ class GlobalData:
         self.elemUniv = ElemUniv(self.npc)
 
 
+
+
+
+
 class ElemUniv:
     # Universal element HEX8 in the local [-1,1]^3 system
 
@@ -271,6 +275,20 @@ class Grid:
             elem.attach_glob(glob)
 
 
+def update_grid(self: GlobalData, g: Grid):
+    self.nNode = g.nNode
+    self.nElem = g.nElem
+    self.MatrixH = np.zeros((self.nNode, self.nNode))
+    self.MatrixC = np.zeros((self.nNode, self.nNode))
+    self.P = np.zeros(self.nNode)
+    for elem in g.elems:
+        elem.attach_glob(self)
+    self.BC = g.BC
+    self.BC = sorted(self.BC)
+
+GlobalData.update_grid = update_grid
+
+
 class Jakobian:
     def __init__(self):
         self.J = np.zeros((3, 3))
@@ -422,6 +440,8 @@ def obliczTkroku(H, C, P, t0, dt):
 
 def obliczeniaWKroku(glob: GlobalData, g: Grid):
     for elem in g.elems:
+        if not elem.is_active():
+            continue
         elem.obliczJakobiany(g)
         elem.obliczH(glob, g)
         elem.dodajP(glob)

@@ -1,0 +1,28 @@
+# width of singular finite element on each axis (mm)
+XWIDTH 5.0
+YWIDTH 5.0
+ZWIDTH 0.2
+
+# 3D printer dimentions (mm)
+FULLX 40.0
+FULLY 40.0
+FULLZ 0.8
+
+# Material 
+# W/(m*K)
+CONDUCTIVITY 0.25
+# W/(m^2*K)
+ALPHA 120
+# kg/mm^3
+DENSITY 1240
+# J/(kg*K)
+SPECIFIC_HEAT 1800
+
+# Other
+ 
+# Celsius
+AMBIENT_TEMPERATURE 20
+# for Gauss (2 by default)
+INTEGRATION_POINTS 2
+# seconds
+SIMULATION_TIME 1000

@@ -6,19 +6,22 @@ from mes_classes_3D import Node, Element, Grid
 class MeshGenerator:
     """Builds a structured HEX8 mesh from mesh.txt into a Grid."""
 
-    def __init__(self, filename: str):
-        self.filename = filename
-        self.width_x = 0.0
-        self.width_y = 0.0
-        self.width_z = 0.0
-        self.full_width_x = 0.0
-        self.full_width_y = 0.0
-        self.full_width_z = 0.0
-        self.nx = 0
-        self.ny = 0
-        self.nz = 0
-        self.grid = Grid()
-        self.read_data()
+    def __init__(self, grid : Grid = None, filename: str = None):
+        if filename is not None:
+            self.filename = filename
+            self.read_data()
+        if grid is not None:
+            self.grid = grid
+            self.width_x = grid.width_x
+            self.width_y = grid.width_y
+            self.width_z = grid.width_z
+            self.full_width_x = grid.full_width_x
+            self.full_width_y = grid.full_width_y
+            self.full_width_z = grid.full_width_z
+            self.nx = grid.nx
+            self.ny = grid.ny
+            self.nz = grid.nz
+            self.generate_mesh()
 
     def read_data(self):
         key_map = {
