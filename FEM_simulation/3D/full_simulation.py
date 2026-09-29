@@ -9,8 +9,7 @@ _BASE_DIR = Path(__file__).resolve().parent
 _SETTINGS_PATH = _BASE_DIR / _SETTINGS_FILE
 _GCODE_FILE = "gcode.txt"
 _GCODE_PATH = _BASE_DIR / _GCODE_FILE
-_MESH_FILE = "mesh_out.txt"
-_MESH_PATH = _BASE_DIR / _MESH_FILE
+
 
 
 def read_settings(grid: Grid, glob: GlobalData):
@@ -65,7 +64,6 @@ def full_simulation():
 
     #### it generates the mesh correctly, other stuff to add later
 
-    #read_mesh(_MESH_PATH, grid_full)
 
 
 if __name__ == "__main__":

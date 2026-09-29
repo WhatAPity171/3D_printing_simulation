@@ -1,13 +1,8 @@
-"""
-Parse Prusa-style G-code into a toolpath of motion segments (mm, seconds).
-
-Pipeline:
-  .gcode -> GCodeTranslation.segments -> FEM advances along segments by dt
-"""
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -57,6 +52,27 @@ class ToolpathSegment:
             self.y0 + a * (self.y1 - self.y0),
             self.z0 + a * (self.z1 - self.z0),
         )
+
+
+@dataclass
+class ExtrusionBatch:
+    """Extrusion moves grouped for one thermal step (real print time in duration_s)."""
+
+    segments: list[ToolpathSegment]
+    duration_s: float
+
+
+@dataclass
+class ProcessStep:
+    """One thermal step: extrusion (deposition) or travel (cooling only), in file order."""
+
+    extruding: bool
+    segments: list[ToolpathSegment]
+    duration_s: float
+
+    @property
+    def kind(self) -> str:
+        return "extrusion" if self.extruding else "travel"
 
 
 class GCodeTranslation:
@@ -187,14 +203,97 @@ class GCodeTranslation:
     def extrusion_segments(self) -> list[ToolpathSegment]:
         return [s for s in self.segments if s.extruding]
 
+    def travel_segments(self) -> list[ToolpathSegment]:
+        return [s for s in self.segments if not s.extruding]
+
     def total_extrusion_time_s(self) -> float:
         return sum(s.duration_s for s in self.extrusion_segments())
 
+    def total_travel_time_s(self) -> float:
+        return sum(s.duration_s for s in self.travel_segments())
+
+    def iter_process_steps(self, dt_target: float) -> Iterator[ProcessStep]:
+        """
+        Walk moves in G-code order. Yields extrusion and travel steps for thermal solves.
+
+        Extrusion runs are split when accumulated print time >= dt_target. Travel runs
+        split the same way; a switch extrusion<->travel flushes the pending partial batch.
+        """
+        if dt_target <= 0.0:
+            raise ValueError("dt_target must be positive")
+
+        ext_buf: list[ToolpathSegment] = []
+        ext_t = 0.0
+        trv_buf: list[ToolpathSegment] = []
+        trv_t = 0.0
+
+        def flush_ext() -> ProcessStep | None:
+            nonlocal ext_buf, ext_t
+            if not ext_buf:
+                return None
+            step = ProcessStep(True, list(ext_buf), ext_t)
+            ext_buf, ext_t = [], 0.0
+            return step
+
+        def flush_trv() -> ProcessStep | None:
+            nonlocal trv_buf, trv_t
+            if not trv_buf:
+                return None
+            step = ProcessStep(False, list(trv_buf), trv_t)
+            trv_buf, trv_t = [], 0.0
+            return step
+
+        for seg in self.segments:
+            if seg.extruding:
+                pending = flush_trv()
+                if pending is not None:
+                    yield pending
+                ext_buf.append(seg)
+                ext_t += seg.duration_s
+                if ext_t >= dt_target:
+                    pending = flush_ext()
+                    if pending is not None:
+                        yield pending
+            else:
+                pending = flush_ext()
+                if pending is not None:
+                    yield pending
+                trv_buf.append(seg)
+                trv_t += seg.duration_s
+                if trv_t >= dt_target:
+                    pending = flush_trv()
+                    if pending is not None:
+                        yield pending
+
+        pending = flush_ext()
+        if pending is not None:
+            yield pending
+        pending = flush_trv()
+        if pending is not None:
+            yield pending
+
+    def iter_extrusion_batches(self, dt_target: float) -> Iterator[ExtrusionBatch]:
+        """
+        Group extrusion segments until accumulated duration_s >= dt_target, then yield.
+        """
+        if dt_target <= 0.0:
+            raise ValueError("dt_target must be positive")
+
+        batch: list[ToolpathSegment] = []
+        accum = 0.0
+
+        for seg in self.extrusion_segments():
+            batch.append(seg)
+            accum += seg.duration_s
+            if accum >= dt_target:
+                yield ExtrusionBatch(list(batch), accum)
+                batch = []
+                accum = 0.0
+
+        if batch:
+            yield ExtrusionBatch(list(batch), accum)
+
     def sample_extrusion_points(self, step_mm: float = 0.5) -> list[tuple[float, float, float]]:
-        """
-        Dense XYZ samples along extrusion moves only (mm).
-        Useful as a drop-in for MOCK_EXTRUDER_PATH (after unit conversion).
-        """
         if step_mm <= 0.0:
             raise ValueError("step_mm must be positive")
 
@@ -219,10 +318,12 @@ class GCodeTranslation:
     def summary(self) -> str:
         n_all = len(self.segments)
         n_ext = len(self.extrusion_segments())
+        n_trv = len(self.travel_segments())
         t_ext = self.total_extrusion_time_s()
+        t_trv = self.total_travel_time_s()
         return (
-            f"{self.filename.name}: {n_all} moves, {n_ext} extrusion, "
-            f"extrusion time {t_ext:.2f} s"
+            f"{self.filename.name}: {n_all} moves, {n_ext} extrusion ({t_ext:.2f} s), "
+            f"{n_trv} travel ({t_trv:.2f} s), total {t_ext + t_trv:.2f} s"
         )
 
 
@@ -250,3 +351,9 @@ if __name__ == "__main__":
         print(f"  {p}")
     if len(pts) > 12:
         print(f"  ... ({len(pts) - 12} more)")
+    print()
+    for i, step in enumerate(gct.iter_process_steps(dt_target=2.0), start=1):
+        print(
+            f"Step {i} [{step.kind:9s}]: {len(step.segments)} segment(s), "
+            f"duration={step.duration_s:.3f} s"
+        )

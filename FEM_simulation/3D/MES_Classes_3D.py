@@ -214,6 +214,112 @@ class Grid:
             ez = nez - 1
         return self.elems[self.element_index(ex, ey, ez)]
 
+    def _clamp_cell(self, ex, ey, ez, nex, ney, nez):
+        ex = max(0, min(int(ex), nex - 1))
+        ey = max(0, min(int(ey), ney - 1))
+        ez = max(0, min(int(ez), nez - 1))
+        return ex, ey, ez
+
+    @staticmethod
+    def _clip_segment_to_box(x0, y0, z0, x1, y1, z1, xmax, ymax, zmax):
+        """Clip segment to axis-aligned box [0, xmax]×[0, ymax]×[0, zmax]. Returns endpoints or None."""
+        t_enter, t_exit = 0.0, 1.0
+        for p0, p1, lo, hi in (
+            (x0, x1, 0.0, xmax),
+            (y0, y1, 0.0, ymax),
+            (z0, z1, 0.0, zmax),
+        ):
+            dp = p1 - p0
+            if abs(dp) < 1e-15:
+                if p0 < lo or p0 > hi:
+                    return None
+                continue
+            t0 = (lo - p0) / dp
+            t1 = (hi - p0) / dp
+            if t0 > t1:
+                t0, t1 = t1, t0
+            t_enter = max(t_enter, t0)
+            t_exit = min(t_exit, t1)
+            if t_enter > t_exit:
+                return None
+        return (
+            x0 + t_enter * (x1 - x0),
+            y0 + t_enter * (y1 - y0),
+            z0 + t_enter * (z1 - z0),
+            x0 + t_exit * (x1 - x0),
+            y0 + t_exit * (y1 - y0),
+            z0 + t_exit * (z1 - z0),
+        )
+
+    def find_elements_along_segment(self, x0, y0, z0, x1, y1, z1):
+        """
+        All HEX8 elements whose axis-aligned cells are intersected by the segment (mm).
+        Uses 3D grid traversal (DDA); order follows the segment from start to end.
+        """
+        nex, ney, nez = self._n_elems()
+        wx, wy, wz = self.width_x, self.width_y, self.width_z
+        if nex <= 0 or ney <= 0 or nez <= 0 or wx <= 0 or wy <= 0 or wz <= 0:
+            return []
+
+        clipped = self._clip_segment_to_box(
+            x0, y0, z0, x1, y1, z1,
+            self.full_width_x, self.full_width_y, self.full_width_z,
+        )
+        if clipped is None:
+            return []
+        x0, y0, z0, x1, y1, z1 = clipped
+
+        dx = x1 - x0
+        dy = y1 - y0
+        dz = z1 - z0
+        if abs(dx) + abs(dy) + abs(dz) < 1e-15:
+            elem = self.find_element(x0, y0, z0)
+            return [elem] if elem is not None else []
+
+        ex, ey, ez = self._clamp_cell(x0 / wx, y0 / wy, z0 / wz, nex, ney, nez)
+        ex_end, ey_end, ez_end = self._clamp_cell(x1 / wx, y1 / wy, z1 / wz, nex, ney, nez)
+
+        def _axis_setup(p0, p1, cell, w, c_end):
+            dp = p1 - p0
+            if dp > 0.0:
+                step = 1
+                t_delta = w / dp
+                t_max = ((cell + 1) * w - p0) / dp
+            elif dp < 0.0:
+                step = -1
+                t_delta = w / (-dp)
+                t_max = (cell * w - p0) / dp
+            else:
+                step = 0
+                t_delta = float("inf")
+                t_max = float("inf")
+            return step, t_delta, t_max, c_end
+
+        step_x, t_delta_x, t_max_x, _ = _axis_setup(x0, x1, ex, wx, ex_end)
+        step_y, t_delta_y, t_max_y, _ = _axis_setup(y0, y1, ey, wy, ey_end)
+        step_z, t_delta_z, t_max_z, _ = _axis_setup(z0, z1, ez, wz, ez_end)
+
+        seen = set()
+        out = []
+        max_steps = nex + ney + nez + 8
+        for _ in range(max_steps):
+            key = (ex, ey, ez)
+            if key not in seen:
+                seen.add(key)
+                out.append(self.elems[self.element_index(ex, ey, ez)])
+            if ex == ex_end and ey == ey_end and ez == ez_end:
+                break
+            if t_max_x <= t_max_y and t_max_x <= t_max_z:
+                ex += step_x
+                t_max_x += t_delta_x
+            elif t_max_y <= t_max_z:
+                ey += step_y
+                t_max_y += t_delta_y
+            else:
+                ez += step_z
+                t_max_z += t_delta_z
+        return out
+
     def compute_boundary_conditions(self, active_elements=None, glob=None):
         if active_elements is None:
             active_elements = [e for e in self.elems if e.is_active()]
