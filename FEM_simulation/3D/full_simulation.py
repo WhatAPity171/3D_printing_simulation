@@ -138,27 +138,21 @@ def elements_along_segment(grid: Grid, seg: ToolpathSegment) -> list[Element]:
     return grid.find_elements_along_segment(x0, y0, z0, x1, y1, z1)
 
 
-def elements_for_step(grid: Grid, step: ProcessStep) -> list[Element]:
+def activate_from_step(grid: Grid, step: ProcessStep, t0: np.ndarray) -> tuple[list[Element], list[Element]]:
     seen: set[int] = set()
-    out: list[Element] = []
+    touched: list[Element] = []
+    newly: list[Element] = []
     for seg in step.segments:
         for elem in elements_along_segment(grid, seg):
-            if elem.i in seen:
+            if elem.i not in seen:
+                seen.add(elem.i)
+                touched.append(elem)
+            if elem.is_active():
                 continue
-            seen.add(elem.i)
-            out.append(elem)
-    return out
-
-
-def activate_elements(elems: list[Element], t0: np.ndarray, T_extrude: float) -> list[Element]:
-    newly: list[Element] = []
-    for elem in elems:
-        if elem.is_active():
-            continue
-        elem.activate()
-        apply_extrusion_temperature(elem, t0, T_extrude)
-        newly.append(elem)
-    return newly
+            elem.activate()
+            apply_extrusion_temperature(elem, t0, seg.T_extrude)
+            newly.append(elem)
+    return touched, newly
 
 
 def thermal_step(glob: GlobalData, grid: Grid, t0: np.ndarray, dt: float) -> np.ndarray:
@@ -188,7 +182,7 @@ def full_simulation(
     dt_target = glob.simulationTimeStep
     t_max = glob.simulationTime
 
-    gct = GCodeTranslation(gcode_path)
+    gct = GCodeTranslation(gcode_path, initial_hotend_temp=_T_EXTRUDE)
     print(gct.summary())
     if not gct.extrusion_segments():
         raise ValueError(f"No extrusion moves in {gcode_path}")
@@ -198,7 +192,8 @@ def full_simulation(
     n_trv = sum(1 for s in steps if not s.extruding)
     print(
         f"Process steps: {len(steps)} ({n_ext} extrusion, {n_trv} travel), "
-        f"split target {dt_target:.2f} s\n"
+        f"split target {dt_target:.2f} s, "
+        f"hotend seed {_T_EXTRUDE:.0f} C\n"
     )
     print(
         f"Mesh: {grid.nNode} nodes, {grid.nElem} elems, "
@@ -220,8 +215,7 @@ def full_simulation(
         touched: list[Element] = []
 
         if step.extruding:
-            touched = elements_for_step(grid, step)
-            newly = activate_elements(touched, t0, _T_EXTRUDE)
+            touched, newly = activate_from_step(grid, step, t0)
 
         bc = grid.compute_boundary_conditions(glob=glob)
         n_active = sum(1 for e in grid.elems if e.is_active())
@@ -231,9 +225,11 @@ def full_simulation(
             f"{len(step.segments)} move(s), dt={dt:.3f} s"
         )
         if step.extruding:
+            T_used = sorted({seg.T_extrude for seg in step.segments})
             print(
                 f"  elements along path: {len(touched)}, "
-                f"newly activated: {len(newly)}, active total: {n_active}"
+                f"newly activated: {len(newly)}, active total: {n_active}, "
+                f"T_extrude={T_used}"
             )
         else:
             print(f"  travel / cooling only, active total: {n_active}")

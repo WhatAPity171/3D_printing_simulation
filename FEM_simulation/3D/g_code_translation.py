@@ -26,6 +26,7 @@ class ToolpathSegment:
     e0: float
     e1: float
     line_no: int
+    T_extrude: float = 210.0
     raw: str = ""
 
     @property
@@ -77,7 +78,12 @@ class ProcessStep:
 
 class GCodeTranslation:
 
-    def __init__(self, filename: str | Path):
+    def __init__(
+        self,
+        filename: str | Path,
+        *,
+        initial_hotend_temp: float = 210.0,
+    ):
         self.filename = Path(filename)
         self.segments: list[ToolpathSegment] = []
         self.warnings: list[str] = []
@@ -91,6 +97,8 @@ class GCodeTranslation:
         self.z = 0.0
         self.e = 0.0
         self.f = 1200.0  # mm/min default
+
+        self.T_extrude = float(initial_hotend_temp)
 
         self.parse()
 
@@ -154,7 +162,10 @@ class GCodeTranslation:
                 self.absolute_e = True
             elif m == 83:
                 self.absolute_e = False
-            # M104/M109/M140/... ignored in v1
+            elif m in (104, 109): #No way to predict how long is the heating going to take for these, so we just replace the temperature 
+                if "S" in tokens:
+                    self.T_extrude = tokens["S"]
+            # M140/M190... ignored — FEM does not use bed temperature yet
             return
 
         # bare axis words without G → treat as G1 (Prusa sometimes relies on modal G1)
@@ -193,6 +204,7 @@ class GCodeTranslation:
                     e0=e0, e1=e1,
                     line_no=line_no,
                     raw=raw.strip(),
+                    T_extrude=self.T_extrude,
                 )
             )
 
