@@ -23,6 +23,7 @@ SPECIFIC_HEAT 1800
 # Celsius
 AMBIENT_TEMPERATURE 20
 EXTRUDE_TEMPERATURE 210
+BED_TEMPERATURE 60
 # for Gauss (2 by default)
 INTEGRATION_POINTS 2
 # seconds — target batch size for extrusion/travel process steps

@@ -165,7 +165,7 @@ class GCodeTranslation:
             elif m in (104, 109): #No way to predict how long is the heating going to take for these, so we just replace the temperature 
                 if "S" in tokens:
                     self.T_extrude = tokens["S"]
-            # M140/M190... ignored — FEM does not use bed temperature yet
+            # M140/M190... ignored — Bed temperature is rarely changed during printing, we set value in simulation_settings.txt
             return
 
         # bare axis words without G → treat as G1 (Prusa sometimes relies on modal G1)

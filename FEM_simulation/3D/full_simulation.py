@@ -6,7 +6,7 @@ import numpy as np
 
 from g_code_translation import GCodeTranslation, ProcessStep, ToolpathSegment
 from mesh_generator import MeshGenerator
-from mes_classes_3D import Element, ElemUniv, GlobalData, Grid, obliczeniaWKroku
+from mes_classes_3D import Element, ElemUniv, FACE_NODES, GlobalData, Grid, obliczeniaWKroku
 
 _BASE_DIR = Path(__file__).resolve().parent
 _SETTINGS_FILE = "simulation_settings.txt"
@@ -18,6 +18,7 @@ _MIN_THERMAL_DT_S = 1e-6
 
 # filled by read_settings (process params not on GlobalData)
 _T_EXTRUDE = 210.0
+_T_BED = 60.0
 
 
 def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = None) -> None:
@@ -25,7 +26,7 @@ def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = Non
     Load mesh geometry + material + process params from simulation_settings.txt.
     Material is written in SI (W/m·K, W/m²·K, kg/m³) and converted to mm units.
     """
-    global _T_EXTRUDE
+    global _T_EXTRUDE, _T_BED
     path = settings_path or _SETTINGS_PATH
     npc = glob.npc
 
@@ -68,6 +69,8 @@ def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = Non
                 grid.full_width_y = float(raw)
             elif key == "FULLZ":
                 grid.full_width_z = float(raw)
+            elif key == "BED_TEMPERATURE":
+                _T_BED = float(raw)
 
     if grid.width_x > 0 and grid.full_width_x > 0:
         grid.nx = int(grid.full_width_x / grid.width_x) + 1
@@ -154,6 +157,15 @@ def activate_from_step(grid: Grid, step: ProcessStep, t0: np.ndarray) -> tuple[l
             newly.append(elem)
     return touched, newly
 
+def apply_Dirichlet_boundary_conditions(A: np.ndarray, b: np.ndarray, grid: Grid, t0: np.ndarray, T_bed: float) -> None:
+    for elem in grid.elems:
+        if elem.ez == 0 and elem.is_active():
+            for nid in elem.ID[:4]:
+                t0[nid - 1] = T_bed
+                A[nid - 1, :] = 0.0
+                A[nid - 1, nid - 1] = 1.0
+                b[nid - 1] = t0[nid - 1]
+
 
 def thermal_step(glob: GlobalData, grid: Grid, t0: np.ndarray, dt: float) -> np.ndarray:
     reset_matrices(glob, grid)
@@ -161,6 +173,7 @@ def thermal_step(glob: GlobalData, grid: Grid, t0: np.ndarray, dt: float) -> np.
     A = glob.MatrixH + glob.MatrixC / dt
     b = (glob.MatrixC / dt) @ t0 + glob.P
     freeze_inactive_dofs(A, b, t0, grid)
+    apply_Dirichlet_boundary_conditions(A, b, grid, t0, _T_BED)
     return np.linalg.solve(A, b)
 
 

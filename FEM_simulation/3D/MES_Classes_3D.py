@@ -488,6 +488,8 @@ class Element:
     def obliczHbc(self, glob: GlobalData, grid: Grid):
         Hbc = np.zeros((8, 8))
         for wall in range(6):
+            if wall == 0 and self.ez == 0:
+                continue # bed contact doesn't use convection
             face_ids = [self.ID[k] for k in FACE_NODES[wall]]
             if all(nid in glob.BC for nid in face_ids):
                 surf = Surface(wall, glob)
