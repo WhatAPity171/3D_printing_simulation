@@ -110,16 +110,15 @@ def cells_along_segment(grid: Grid, seg: ToolpathSegment) -> list[tuple[int, int
     return grid.find_cells_along_segment(x0, y0, z0, x1, y1, z1)
 
 
-def activate_from_step(model: SparseThermalModel, step: ProcessStep) -> tuple[int, list[int]]:
+def activate_from_step(model: SparseThermalModel, step: ProcessStep) -> tuple[int, np.ndarray]:
     """Activate cells along the step's moves; returns (cells touched, new element indices)."""
-    touched: set[tuple[int, int, int]] = set()
-    newly: list[int] = []
+    cells: list[tuple[int, int, int]] = []
+    temps: list[float] = []
     for seg in step.segments:
-        for cell in cells_along_segment(model.grid, seg):
-            touched.add(cell)
-            if model.activate(cell, seg.T_extrude):
-                newly.append(model.n_elems - 1)
-    return len(touched), newly
+        seg_cells = cells_along_segment(model.grid, seg)
+        cells += seg_cells
+        temps += [seg.T_extrude] * len(seg_cells)
+    return len(set(cells)), model.activate_cells(cells, temps)
 
 
 def full_simulation(
@@ -157,7 +156,8 @@ def full_simulation(
         f"domain {grid.full_width_x}x{grid.full_width_y}x{grid.full_width_z} mm\n"
     )
 
-    history = SimulationHistory(t_ambient, _T_EXTRUDE, _T_BED)
+    # with a path, snapshot temperatures are written to disk as the run goes
+    history = SimulationHistory(t_ambient, _T_EXTRUDE, _T_BED, stream_to=history_path)
     last_record = -np.inf
     wall_start = time.perf_counter()
 
@@ -171,7 +171,7 @@ def full_simulation(
         if t_max > 0.0 and sim_time + dt > t_max:
             dt = t_max - sim_time
 
-        n_touched, newly = activate_from_step(model, step) if step.extruding else (0, [])
+        n_touched, newly = activate_from_step(model, step) if step.extruding else (0, np.zeros(0, int))
 
         print(
             f"--- step {idx}/{len(steps)} [{step.kind}] --- "
@@ -205,7 +205,7 @@ def full_simulation(
             last_record = sim_time
 
         line = f"  sim_t={sim_time:.2f} s, nodes={model.n_nodes}, "
-        if newly:
+        if len(newly):
             t_new = T[model.nodes_of(newly)]
             line += f"T new={t_new.min():.1f}/{t_new.max():.1f}, "
         print(line + f"T all={T.min():.1f}/{T.max():.1f}, solve {t_step:.2f} s\n")
@@ -216,9 +216,11 @@ def full_simulation(
 
     print("Done.")
     print(f"Simulated print timeline: {sim_time:.2f} s (wall {time.perf_counter() - wall_start:.1f} s)")
-    print(f"Final active elements: {model.n_elems}, nodes: {model.n_nodes}, H+C: {model.memory_mb():.1f} MB")
+    print(f"Final active elements: {model.n_elems}, nodes: {model.n_nodes}, model arrays: {model.memory_mb():.1f} MB")
     if history_path is not None and len(history):
-        print(f"History ({len(history)} snapshots) saved: {history.save(history_path)}")
+        saved = history.save()
+        print(f"History ({len(history)} snapshots) saved: {saved}")
+        history = SimulationHistory.load(saved)  # temperatures are read from disk on demand
     return model, gct, history
 
 

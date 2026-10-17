@@ -150,8 +150,7 @@ class TemperatureView:
         self.cmap = plt.get_cmap(cmap)
 
         if t_range is None:  # same scale for every frame: min/max of material temperature over the run
-            t_all = np.concatenate([self._active_T(s) for s in hist.snapshots])
-            t_range = (float(t_all.min()), float(t_all.max())) if t_all.size else (hist.t_ambient, hist.t_extrude)
+            t_range = (min(s.t_min for s in hist.snapshots), max(s.t_max for s in hist.snapshots))
         self.norm = colors.Normalize(*t_range)
 
         # printed part bounding box, padded in XY, from the bed (z = 0) up
@@ -175,19 +174,15 @@ class TemperatureView:
 
     def draw(self, idx: int) -> None:
         snap = self.hist.snapshots[idx]
-        self._draw_3d(snap)
-        self._draw_top(snap)
-        T_act = self._active_T(snap)
-        rng = f"T = {T_act.min():.1f} … {T_act.max():.1f} °C" if T_act.size else "no material"
+        T = snap.T  # may be read from disk: once per frame
+        self._draw_3d(snap, T)
+        self._draw_top(snap, T)
         self.title.set_text(
-            f"Step {idx + 1}/{len(self.hist)}  [{snap.kind}]   t = {snap.time:.2f} s   {rng}"
+            f"Step {idx + 1}/{len(self.hist)}  [{snap.kind}]   t = {snap.time:.2f} s   "
+            f"T = {snap.t_min:.1f} … {snap.t_max:.1f} °C"
         )
 
-    def _active_T(self, snap: Snapshot) -> np.ndarray:
-        ids = np.unique(self.hist.elem_nodes[:snap.n_active])
-        return snap.T[ids]
-
-    def _draw_3d(self, snap: Snapshot) -> None:
+    def _draw_3d(self, snap: Snapshot, T: np.ndarray) -> None:
         ax = self.ax3d
         elev, azim = ax.elev, ax.azim
         ax.cla()
@@ -199,7 +194,7 @@ class TemperatureView:
         ax.add_collection3d(Poly3DCollection([bed], facecolor=(0.6, 0.6, 0.65, 0.15), edgecolor=(0.4, 0.4, 0.45, 0.6)))
 
         faces = exterior_faces(self.hist.elem_cells, snap.n_active)
-        quads, temps = interpolated_face_quads(self.hist, snap.T, faces, self.subdiv)
+        quads, temps = interpolated_face_quads(self.hist, T, faces, self.subdiv)
         if len(quads):
             rgba = self.cmap(self.norm(temps))
             # edges in the face color hide anti-aliasing seams between sub-quads
@@ -225,7 +220,7 @@ class TemperatureView:
         ax.zaxis.set_major_locator(MaxNLocator(3))
         ax.set_title(f"3D view (z [mm] stretched ×{self.z_scale:g})", fontsize=10)
 
-    def _draw_top(self, snap: Snapshot) -> None:
+    def _draw_top(self, snap: Snapshot, T: np.ndarray) -> None:
         ax = self.ax2d
         ax.cla()
         lx, ly, _ = self.extent
@@ -238,7 +233,7 @@ class TemperatureView:
             inv = inv.reshape(quads.shape)
             tris = np.concatenate([inv[:, [0, 1, 2]], inv[:, [0, 2, 3]]])
             tri = Triangulation(self.hist.nodes[used, 0], self.hist.nodes[used, 1], tris)
-            ax.tripcolor(tri, snap.T[used], shading="gouraud", cmap=self.cmap, norm=self.norm)
+            ax.tripcolor(tri, T[used], shading="gouraud", cmap=self.cmap, norm=self.norm)
             if self.show_edges and len(quads) <= _MAX_EDGES:
                 ax.add_collection(PolyCollection(self.hist.nodes[quads][:, :, :2], facecolors="none",
                                                  edgecolors=(0, 0, 0, 0.2), linewidths=0.4))

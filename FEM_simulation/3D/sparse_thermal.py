@@ -7,13 +7,20 @@ memory scales with the printed material only.
 
 All elements are identical boxes (width_x × width_y × width_z), so the element
 conductivity/capacity matrices and the six face convection matrices are computed
-once. Because elements are only ever added, the global H, C and P are updated
+once. Because elements are only ever added, the global matrices are updated
 incrementally with each step's new elements (and the faces they cover or expose)
 instead of being reassembled.
 
 Per step (implicit Euler, same as the dense solver):
     (H + C/dt) T = (C/dt) T0 + P,   T = T_bed on bed nodes (z = 0)
 Convection acts on element faces with no active neighbor, except the bottom face on the bed.
+
+Memory layout:
+- cell -> element and grid node -> node lookups are int32 arrays over the whole grid,
+  allocated with np.zeros so the OS only backs the pages that get touched;
+- only the reduced system is stored: H_ff, C_ff (free × free) and the coupling
+  H_fd, C_fd (free × bed nodes); bed rows are never needed;
+- (H + C/dt) is never formed for large systems: CG applies H and C separately.
 """
 from __future__ import annotations
 
@@ -25,8 +32,9 @@ from gauss_legendre import GaussLegendreParams
 from mes_classes_3D import FACE_NEIGHBOR, FACE_NODES, GlobalData, Grid, Surface
 
 # opposite face for each face index (bottom<->top, right<->left, front<->back)
-_OPPOSITE = [2, 3, 0, 1, 5, 4]
+_OPPOSITE = np.array([2, 3, 0, 1, 5, 4])
 _FACE_NODES = np.array(FACE_NODES)
+_FACE_NEIGHBOR = np.array(FACE_NEIGHBOR)
 _HEX_OFFSETS = np.array(  # (dix, diy, diz) of the 8 HEX8 nodes, local order as in mes_classes_3D
     [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
 )
@@ -76,7 +84,7 @@ class _Growable:
         rows = np.asarray(rows, dtype=self._a.dtype)
         need = self.n + len(rows)
         if need > len(self._a):
-            cap = max(need, 2 * len(self._a))
+            cap = max(need, int(1.5 * len(self._a)))
             grown = np.full((cap, *self._a.shape[1:]), self._fill, dtype=self._a.dtype)
             grown[: self.n] = self._a[: self.n]
             self._a = grown
@@ -87,32 +95,47 @@ class _Growable:
     def view(self) -> np.ndarray:
         return self._a[: self.n]
 
+    @property
+    def nbytes(self) -> int:
+        return self._a.nbytes
+
+
+def _grow(m: sp.csr_matrix, shape: tuple[int, int]) -> sp.csr_matrix:
+    m.resize(shape)
+    return m
+
 
 class SparseThermalModel:
-    """Active part of a structured HEX8 grid with incrementally assembled sparse H, C, P."""
+    """Active part of a structured HEX8 grid with an incrementally assembled reduced system."""
 
     def __init__(self, grid: Grid, glob: GlobalData, t_ambient: float, t_bed: float):
         self.grid = grid
         self.wx, self.wy, self.wz = grid.width_x, grid.width_y, grid.width_z
-        self.nx, self.ny = int(grid.nx), int(grid.ny)  # node counts (for global node ids)
+        self.nx, self.ny, self.nz = int(grid.nx), int(grid.ny), int(grid.nz)  # node counts
         self.t_ambient = t_ambient
         self.t_bed = t_bed
         self.He, self.Ce, self.Hbc, self.Pbc = box_element_matrices(self.wx, self.wy, self.wz, glob)
 
-        self._cell_elem: dict[tuple[int, int, int], int] = {}  # cell -> element index
-        self._node_index: dict[int, int] = {}                   # global node id -> node index
+        # index + 1 of the element / node at each grid cell / grid node, 0 = not active
+        self._cell_map = np.zeros((self.nx - 1) * (self.ny - 1) * (self.nz - 1), dtype=np.int32)
+        self._node_map = np.zeros(self.nx * self.ny * self.nz, dtype=np.int32)
 
-        self.elem_cells = _Growable((3,), np.int64)
-        self.elem_nodes = _Growable((8,), np.int64)
-        self.node_xyz = _Growable((3,), float)
+        self.elem_cells = _Growable((3,), np.int32)
+        self.elem_nodes = _Growable((8,), np.int32)
+        self.node_xyz = _Growable((3,), np.float32)
         self.T = _Growable((), float, fill=t_ambient)
-        self.fixed = _Growable((), bool, fill=False)  # Dirichlet (bed) nodes
+        self.fixed = _Growable((), bool, fill=False)   # Dirichlet (bed) nodes
+        self.dof = _Growable((), np.int32)             # index among free or among fixed nodes
+        self.free_nodes = _Growable((), np.int32)      # free dof -> node
+        self.fixed_nodes = _Growable((), np.int32)     # fixed dof -> node
 
-        self.H = sp.csr_matrix((0, 0))
-        self.C = sp.csr_matrix((0, 0))
-        self.P = _Growable((), float)
+        self.H_ff = sp.csr_matrix((0, 0))
+        self.C_ff = sp.csr_matrix((0, 0))
+        self.H_fd = sp.csr_matrix((0, 0))
+        self.C_fd = sp.csr_matrix((0, 0))
+        self.P_f = _Growable((), float)
 
-        self._pending: list[int] = []  # elements activated since the last assembly
+        self._assembled = 0  # elements [0, _assembled) are in the matrices
 
     # --- topology -----------------------------------------------------------
     @property
@@ -123,113 +146,154 @@ class SparseThermalModel:
     def n_nodes(self) -> int:
         return self.T.n
 
-    def is_active(self, cell: tuple[int, int, int]) -> bool:
-        return cell in self._cell_elem
+    def _cell_id(self, cells: np.ndarray) -> np.ndarray:
+        c = cells.astype(np.int64)
+        return (c[:, 2] * (self.ny - 1) + c[:, 1]) * (self.nx - 1) + c[:, 0]
 
-    def activate(self, cell: tuple[int, int, int], T_new: float) -> bool:
-        """Activate a cell and set its 8 nodes to T_new (like apply_extrusion_temperature). False if already active."""
-        if cell in self._cell_elem:
-            return False
-        ex, ey, ez = cell
-        ids = []
-        for dix, diy, diz in _HEX_OFFSETS:
-            ix, iy, iz = ex + dix, ey + diy, ez + diz
-            gid = (iz * self.ny + iy) * self.nx + ix
-            k = self._node_index.get(gid)
-            if k is None:
-                k = self.n_nodes
-                self._node_index[gid] = k
-                self.node_xyz.extend([(ix * self.wx, iy * self.wy, iz * self.wz)])
-                self.T.extend([T_new])
-                self.fixed.extend([iz == 0])
-                self.P.extend([0.0])
-            else:
-                self.T.view[k] = T_new
-            ids.append(k)
-        self._cell_elem[cell] = self.n_elems
-        self._pending.append(self.n_elems)
-        self.elem_cells.extend([cell])
-        self.elem_nodes.extend([ids])
-        return True
+    def activate_cells(self, cells, T_new) -> np.ndarray:
+        """
+        Activate cells in the given order; each new element sets its 8 nodes to its T_new
+        (a later element wins on shared nodes, like apply_extrusion_temperature).
+        Returns the indices of the newly created elements.
+        """
+        cells = np.asarray(cells, dtype=np.int64).reshape(-1, 3)
+        T_new = np.asarray(T_new, dtype=float)
+        if not len(cells):
+            return np.zeros(0, dtype=np.int64)
+        gid = self._cell_id(cells)
+        _, first = np.unique(gid, return_index=True)
+        first.sort()                                   # first occurrence, in path order
+        first = first[self._cell_map[gid[first]] == 0]
+        if not len(first):
+            return np.zeros(0, dtype=np.int64)
+        new_cells, new_T, new_gid = cells[first], T_new[first], gid[first]
+
+        e0, m = self.n_elems, len(first)
+        self._cell_map[new_gid] = np.arange(e0 + 1, e0 + m + 1, dtype=np.int32)
+
+        # grid nodes of the new elements; create the ones not seen yet, in first-use order
+        nidx = new_cells[:, None, :] + _HEX_OFFSETS[None, :, :]                  # (m, 8, 3)
+        ngid = ((nidx[..., 2] * self.ny + nidx[..., 1]) * self.nx + nidx[..., 0]).ravel()
+        unseen = ngid[self._node_map[ngid] == 0]
+        if len(unseen):
+            _, f = np.unique(unseen, return_index=True)
+            created = unseen[np.sort(f)]
+            n0, k = self.n_nodes, len(created)
+            self._node_map[created] = np.arange(n0 + 1, n0 + k + 1, dtype=np.int32)
+            iz, rem = np.divmod(created, self.nx * self.ny)
+            iy, ix = np.divmod(rem, self.nx)
+            is_fixed = iz == 0
+            dof = np.empty(k, dtype=np.int32)
+            dof[is_fixed] = self.fixed_nodes.n + np.arange(is_fixed.sum())
+            dof[~is_fixed] = self.free_nodes.n + np.arange((~is_fixed).sum())
+            nodes = np.arange(n0, n0 + k, dtype=np.int32)
+            self.node_xyz.extend(np.stack([ix * self.wx, iy * self.wy, iz * self.wz], axis=1))
+            self.T.extend(np.full(k, self.t_ambient))
+            self.fixed.extend(is_fixed)
+            self.dof.extend(dof)
+            self.fixed_nodes.extend(nodes[is_fixed])
+            self.free_nodes.extend(nodes[~is_fixed])
+            self.P_f.extend(np.zeros((~is_fixed).sum()))
+
+        conn = (self._node_map[ngid] - 1).reshape(m, 8)
+        self.elem_cells.extend(new_cells)
+        self.elem_nodes.extend(conn)
+
+        # nodal temperature: the last new element touching a node wins
+        flat, vals = conn.ravel(), np.repeat(new_T, 8)
+        _, last_rev = np.unique(flat[::-1], return_index=True)
+        last = len(flat) - 1 - last_rev
+        self.T.view[flat[last]] = vals[last]
+        return np.arange(e0, e0 + m)
 
     # --- assembly -----------------------------------------------------------
-    def _assemble_pending(self) -> None:
+    def _assemble_new(self) -> None:
         """Add H, C of new elements, convection on faces they expose, minus faces they cover."""
-        if not self._pending:
+        e_first, e_end = self._assembled, self.n_elems
+        if e_first == e_end:
             return
-        new = np.array(self._pending)
-        new_set = set(self._pending)
-        self._pending.clear()
+        self._assembled = e_end
         conn = self.elem_nodes.view
+        new = np.arange(e_first, e_end)
+        m = len(new)
 
-        rows, cols, h_vals, c_vals = [], [], [], []
-        c_new = conn[new]
-        rows.append(np.repeat(c_new, 8, axis=1).ravel())
-        cols.append(np.tile(c_new, (1, 8)).ravel())
-        h_vals.append(np.broadcast_to(self.He.ravel(), (len(new), 64)).ravel())
-        c_vals.append(np.broadcast_to(self.Ce.ravel(), (len(new), 64)).ravel())
+        rows = [np.repeat(conn[new], 8, axis=1).ravel()]
+        cols = [np.tile(conn[new], (1, 8)).ravel()]
+        h_vals = [np.broadcast_to(self.He.ravel(), (m, 64)).ravel()]
+        c_vals = [np.broadcast_to(self.Ce.ravel(), (m, 64)).ravel()]
 
-        faces: list[tuple[int, int, float]] = []  # (element, face, +1 add / -1 remove)
-        for e in new:
-            ex, ey, ez = self.elem_cells.view[e]
-            for f, (dx, dy, dz) in enumerate(FACE_NEIGHBOR):
-                if f == 0 and ez == 0:
-                    continue  # bed contact: Dirichlet, no convection
-                nb = self._cell_elem.get((ex + dx, ey + dy, ez + dz))
-                if nb is None:
-                    faces.append((e, f, 1.0))
-                elif nb not in new_set:  # an older neighbor's face is now internal
-                    faces.append((nb, _OPPOSITE[f], -1.0))
-
-        if faces:
-            fe, fi, sg = (np.array(v) for v in zip(*faces))
+        # faces: +Hbc where the neighbor cell is empty, -Hbc on older neighbors that got covered
+        cells = self.elem_cells.view[new].astype(np.int64)
+        fe, fi, sg = [], [], []
+        for f in range(6):
+            nb = cells + _FACE_NEIGHBOR[f]
+            inside = np.all((nb >= 0) & (nb < [self.nx - 1, self.ny - 1, self.nz - 1]), axis=1)
+            nb_elem = np.full(m, -1, dtype=np.int64)
+            nb_elem[inside] = self._cell_map[self._cell_id(nb[inside])].astype(np.int64) - 1
+            exposed = nb_elem < 0
+            if f == 0:
+                exposed &= cells[:, 2] > 0  # bed contact: Dirichlet, no convection
+            covered = (nb_elem >= 0) & (nb_elem < e_first)
+            fe += [new[exposed], nb_elem[covered]]
+            fi += [np.full(exposed.sum(), f), np.full(covered.sum(), _OPPOSITE[f])]
+            sg += [np.ones(exposed.sum()), -np.ones(covered.sum())]
+        fe, fi, sg = np.concatenate(fe), np.concatenate(fi), np.concatenate(sg)
+        if len(fe):
             loc = _FACE_NODES[fi]                            # (F, 4) local node ids
             gl = np.take_along_axis(conn[fe], loc, axis=1)   # (F, 4) node indices
-            sub = self.Hbc[fi[:, None, None], loc[:, :, None], loc[:, None, :]]  # (F, 4, 4)
+            sub = self.Hbc[fi[:, None, None], loc[:, :, None], loc[:, None, :]] * sg[:, None, None]
             rows.append(np.repeat(gl, 4, axis=1).ravel())
             cols.append(np.tile(gl, (1, 4)).ravel())
-            h_vals.append((sub * sg[:, None, None]).ravel())
+            h_vals.append(sub.ravel())
             c_vals.append(np.zeros(sub.size))
-            p_sub = np.take_along_axis(self.Pbc[fi], loc, axis=1) * sg[:, None]
-            np.add.at(self.P.view, gl.ravel(), p_sub.ravel())
+            p = (np.take_along_axis(self.Pbc[fi], loc, axis=1) * sg[:, None]).ravel()
+            pr = gl.ravel()
+            keep = ~self.fixed.view[pr]
+            np.add.at(self.P_f.view, self.dof.view[pr[keep]], p[keep])
 
-        n = self.n_nodes
         r, c = np.concatenate(rows), np.concatenate(cols)
-        dH = sp.csr_matrix((np.concatenate(h_vals), (r, c)), shape=(n, n))
-        dC = sp.csr_matrix((np.concatenate(c_vals), (r, c)), shape=(n, n))
-        self.H.resize((n, n))
-        self.C.resize((n, n))
-        self.H = (self.H + dH).tocsr()
-        self.C = (self.C + dC).tocsr()
+        h, cv = np.concatenate(h_vals), np.concatenate(c_vals)
+        del rows, cols, h_vals, c_vals
+        fixed, dof = self.fixed.view, self.dof.view
+        rf, cf = fixed[r], fixed[c]
+        nf, nd = self.free_nodes.n, self.fixed_nodes.n
+
+        ff = ~rf & ~cf
+        fd = ~rf & cf
+        ri, ci = dof[r], dof[c]
+        self.H_ff = _grow(self.H_ff, (nf, nf)) + sp.csr_matrix((h[ff], (ri[ff], ci[ff])), shape=(nf, nf))
+        self.C_ff = _grow(self.C_ff, (nf, nf)) + sp.csr_matrix((cv[ff], (ri[ff], ci[ff])), shape=(nf, nf))
+        self.H_fd = _grow(self.H_fd, (nf, nd)) + sp.csr_matrix((h[fd], (ri[fd], ci[fd])), shape=(nf, nd))
+        self.C_fd = _grow(self.C_fd, (nf, nd)) + sp.csr_matrix((cv[fd], (ri[fd], ci[fd])), shape=(nf, nd))
 
     # --- time step ----------------------------------------------------------
     def step(self, dt: float) -> np.ndarray:
         """Advance by dt (implicit Euler) and return nodal temperatures of all active nodes."""
-        self._assemble_pending()
-        T0 = self.T.view
-        fixed = self.fixed.view
+        self._assemble_new()
+        T = self.T.view
+        free, fixed = self.free_nodes.view, self.fixed_nodes.view
+        inv_dt = 1.0 / dt
 
-        A = (self.H + self.C * (1.0 / dt)).tocsr()
-        b = self.C @ T0 * (1.0 / dt) + self.P.view
+        # (H_ff + C_ff/dt) x = C_ff/dt T0_f + P_f - H_fd T_bed + C_fd/dt (T0_d - T_bed)
+        Tf0 = T[free]
+        rhs = (self.C_ff @ Tf0) * inv_dt + self.P_f.view
+        if len(fixed):
+            rhs -= self.H_fd @ np.full(len(fixed), self.t_bed)
+            rhs += (self.C_fd @ (T[fixed] - self.t_bed)) * inv_dt
 
-        # eliminate bed nodes: A_ff x_f = b_f - A_fd T_bed
-        x_fixed = np.where(fixed, self.t_bed, 0.0)
-        free = np.flatnonzero(~fixed)
-        rhs = (b - A @ x_fixed)[free]
-        A_ff = A[free][:, free]
-
-        if len(free) <= _DIRECT_SOLVE_MAX:
-            x_free = spla.spsolve(A_ff.tocsc(), rhs)
+        n = len(free)
+        if n <= _DIRECT_SOLVE_MAX:
+            x = spla.spsolve((self.H_ff + self.C_ff * inv_dt).tocsc(), rhs) if n else rhs
         else:
-            diag = A_ff.diagonal()
-            M = sp.diags(1.0 / diag)
-            x_free, info = spla.cg(A_ff, rhs, x0=T0[free], rtol=_CG_RTOL, maxiter=5000, M=M)
+            H, C = self.H_ff, self.C_ff
+            A = spla.LinearOperator((n, n), matvec=lambda v: H @ v + (C @ v) * inv_dt, dtype=float)
+            M = sp.diags(1.0 / (H.diagonal() + C.diagonal() * inv_dt))
+            x, info = spla.cg(A, rhs, x0=Tf0, rtol=_CG_RTOL, maxiter=5000, M=M)
             if info != 0:
-                raise RuntimeError(f"CG did not converge (info={info}, n={len(free)})")
+                raise RuntimeError(f"CG did not converge (info={info}, n={n})")
 
-        T = np.where(fixed, self.t_bed, 0.0)
-        T[free] = x_free
-        self.T.view[:] = T
+        T[free] = x
+        T[fixed] = self.t_bed
         return T
 
     # --- export ---------------------------------------------------------------
@@ -237,5 +301,9 @@ class SparseThermalModel:
         return np.unique(self.elem_nodes.view[np.asarray(elem_ids, dtype=np.int64)])
 
     def memory_mb(self) -> float:
-        mats = sum(m.data.nbytes + m.indices.nbytes + m.indptr.nbytes for m in (self.H, self.C))
-        return mats / 1e6
+        """Matrices + per-node/per-element arrays (allocated capacity), in MB."""
+        mats = sum(m.data.nbytes + m.indices.nbytes + m.indptr.nbytes
+                   for m in (self.H_ff, self.C_ff, self.H_fd, self.C_fd))
+        arrays = sum(g.nbytes for g in (self.elem_cells, self.elem_nodes, self.node_xyz, self.T, self.fixed,
+                                        self.dof, self.free_nodes, self.fixed_nodes, self.P_f))
+        return (mats + arrays) / 1e6
