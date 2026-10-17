@@ -7,14 +7,12 @@ import numpy as np
 from g_code_translation import GCodeTranslation, ProcessStep, ToolpathSegment
 from mesh_generator import MeshGenerator
 from mes_classes_3D import Element, ElemUniv, FACE_NODES, GlobalData, Grid, obliczeniaWKroku
-from simulation_history import SimulationHistory
 
 _BASE_DIR = Path(__file__).resolve().parent
 _SETTINGS_FILE = "simulation_settings.txt"
 _SETTINGS_PATH = _BASE_DIR / _SETTINGS_FILE
 _GCODE_FILE = "test_square_prusa.gcode"
 _GCODE_PATH = _BASE_DIR / _GCODE_FILE
-_HISTORY_PATH = _BASE_DIR / "results" / "simulation_history.npz"
 
 _MIN_THERMAL_DT_S = 1e-6
 
@@ -182,7 +180,6 @@ def thermal_step(glob: GlobalData, grid: Grid, t0: np.ndarray, dt: float) -> np.
 def full_simulation(
     gcode_file: str | Path | None = None,
     settings_path: Path | None = None,
-    history_path: Path | None = _HISTORY_PATH,
 ):
     gcode_path = Path(gcode_file) if gcode_file else _GCODE_PATH
 
@@ -215,8 +212,6 @@ def full_simulation(
         f"Mesh: {grid.nNode} nodes, {grid.nElem} elems, "
         f"domain {grid.full_width_x}x{grid.full_width_y}x{grid.full_width_z} mm\n"
     )
-
-    history = SimulationHistory.from_grid(grid, t_ambient, _T_EXTRUDE, _T_BED)
 
     n_active = 0
     sim_time = 0.0
@@ -261,8 +256,6 @@ def full_simulation(
 
         t0 = thermal_step(glob, grid, t0, dt)
         sim_time += dt
-        last = step.segments[-1]
-        history.record(sim_time, t0, grid, step.kind, nozzle=(last.x1, last.y1, last.z1))
         active_ids = sorted({nid for e in grid.elems if e.is_active() for nid in e.ID})
         t_active = t0[[i - 1 for i in active_ids]]
         if newly:
@@ -283,24 +276,8 @@ def full_simulation(
     print(f"Simulated print timeline: {sim_time:.2f} s")
     print(f"Final active elements: {n_active}/{grid.nElem}")
     print(f"Final BC ({len(glob.BC)}): {glob.BC}")
-    if history_path is not None and len(history):
-        print(f"History ({len(history)} snapshots) saved: {history.save(history_path)}")
-    return grid, glob, t0, gct, history
+    return grid, glob, t0, gct
 
 
 if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Thermal FEM simulation of the 3D printing process.")
-    parser.add_argument("--show", action="store_true", help="open the interactive temperature viewer")
-    parser.add_argument("--gif", type=Path, help="save temperature animation (.gif / .mp4)")
-    args = parser.parse_args()
-
-    *_, history = full_simulation()
-    if args.gif or args.show:
-        import visualization
-
-        if args.gif:
-            print(f"Animation saved: {visualization.save_animation(history, args.gif)}")
-        if args.show:
-            visualization.show_interactive(history)
+    full_simulation()
