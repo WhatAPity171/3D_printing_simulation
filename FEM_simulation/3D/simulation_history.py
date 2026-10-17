@@ -5,46 +5,50 @@ from pathlib import Path
 
 import numpy as np
 
-from mes_classes_3D import Grid
+_FORMAT_VERSION = 2
 
 
 @dataclass
 class Snapshot:
-    """Nodal temperatures + active element mask after one thermal step."""
+    """Nodal temperatures after one thermal step.
+
+    Elements and nodes are numbered in activation order, so the active part at this
+    moment is simply elements [0, n_active) and nodes [0, len(T)).
+    """
 
     time: float
-    T: np.ndarray            # (nNode,)  °C
-    active: np.ndarray       # (nElem,)  bool
-    kind: str = ""           # "extrusion" / "travel"
+    T: np.ndarray            # (n_nodes at this time,) °C, float32
+    n_active: int            # active elements = the first n_active of SimulationHistory.elem_nodes
+    kind: str = ""           # "extrusion" / "travel" / "end"
     nozzle: np.ndarray = field(default_factory=lambda: np.full(3, np.nan))  # last tip position (mm)
 
 
 @dataclass
 class SimulationHistory:
     """
-    Mesh geometry + time series of snapshots, independent of Grid/Element objects,
-    so results can be saved to .npz and visualized later without re-running the solver.
+    Geometry of every element that was activated during the run + time series of snapshots,
+    independent of the solver, so results can be saved to .npz and visualized later.
+    Only printed material is stored, which keeps it small even on huge build volumes.
     """
 
-    nodes: np.ndarray        # (nNode, 3) x, y, z in mm
-    elem_nodes: np.ndarray   # (nElem, 8) 0-based node indices, HEX8 local order
-    elem_cells: np.ndarray   # (nElem, 3) structured cell index (ex, ey, ez)
     t_ambient: float = 20.0
     t_extrude: float = 210.0
     t_bed: float = 60.0
+    nodes: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))                  # (N, 3) mm
+    elem_nodes: np.ndarray = field(default_factory=lambda: np.zeros((0, 8), np.int64))  # (E, 8) node indices
+    elem_cells: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), np.int64))  # (E, 3) cell (ex, ey, ez)
     snapshots: list[Snapshot] = field(default_factory=list)
 
-    @classmethod
-    def from_grid(cls, grid: Grid, t_ambient: float, t_extrude: float, t_bed: float) -> SimulationHistory:
-        nodes = np.array([(n.x, n.y, n.z) for n in grid.nodes], dtype=float)
-        elem_nodes = np.array([[nid - 1 for nid in e.ID] for e in grid.elems], dtype=np.int64)
-        elem_cells = np.array([(e.ex, e.ey, e.ez) for e in grid.elems], dtype=np.int64)
-        return cls(nodes, elem_nodes, elem_cells, t_ambient, t_extrude, t_bed)
-
-    def record(self, time: float, T: np.ndarray, grid: Grid, kind: str = "", nozzle=None) -> None:
-        active = np.array([e.is_active() for e in grid.elems], dtype=bool)
+    def record(self, time: float, model, kind: str = "", nozzle=None) -> None:
+        """Store the current state of a SparseThermalModel."""
+        # geometry is append-only, so views of the latest arrays cover every earlier snapshot
+        self.nodes = model.node_xyz.view
+        self.elem_nodes = model.elem_nodes.view
+        self.elem_cells = model.elem_cells.view
         noz = np.full(3, np.nan) if nozzle is None else np.asarray(nozzle, dtype=float)
-        self.snapshots.append(Snapshot(float(time), np.array(T, dtype=float), active, kind, noz))
+        self.snapshots.append(
+            Snapshot(float(time), model.T.view.astype(np.float32), model.n_elems, kind, noz)
+        )
 
     def __len__(self) -> int:
         return len(self.snapshots)
@@ -53,15 +57,18 @@ class SimulationHistory:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         s = self.snapshots
+        sizes = np.array([len(x.T) for x in s], dtype=np.int64)
         np.savez_compressed(
             path,
+            version=_FORMAT_VERSION,
             nodes=self.nodes,
             elem_nodes=self.elem_nodes,
             elem_cells=self.elem_cells,
             params=np.array([self.t_ambient, self.t_extrude, self.t_bed]),
             times=np.array([x.time for x in s]),
-            T=np.array([x.T for x in s]).reshape(len(s), len(self.nodes)),
-            active=np.array([x.active for x in s]).reshape(len(s), len(self.elem_nodes)),
+            T=np.concatenate([x.T for x in s]) if s else np.zeros(0, np.float32),
+            T_offsets=np.concatenate([[0], np.cumsum(sizes)]),
+            n_active=np.array([x.n_active for x in s], dtype=np.int64),
             kinds=np.array([x.kind for x in s], dtype=str),
             nozzle=np.array([x.nozzle for x in s]).reshape(len(s), 3),
         )
@@ -70,10 +77,13 @@ class SimulationHistory:
     @classmethod
     def load(cls, path: str | Path) -> SimulationHistory:
         with np.load(path) as d:
+            if "version" not in d or int(d["version"]) != _FORMAT_VERSION:
+                raise ValueError(f"{path}: old results format, re-run the simulation to regenerate it.")
             t_amb, t_ext, t_bed = (float(v) for v in d["params"])
-            hist = cls(d["nodes"], d["elem_nodes"], d["elem_cells"], t_amb, t_ext, t_bed)
+            hist = cls(t_amb, t_ext, t_bed, d["nodes"], d["elem_nodes"], d["elem_cells"])
+            T, off = d["T"], d["T_offsets"]
             for i in range(len(d["times"])):
-                hist.snapshots.append(
-                    Snapshot(float(d["times"][i]), d["T"][i], d["active"][i], str(d["kinds"][i]), d["nozzle"][i])
-                )
+                hist.snapshots.append(Snapshot(
+                    float(d["times"][i]), T[off[i]:off[i + 1]], int(d["n_active"][i]), str(d["kinds"][i]), d["nozzle"][i]
+                ))
         return hist

@@ -1,12 +1,16 @@
 # width of singular finite element on each axis (mm)
-XWIDTH 5.0
-YWIDTH 5.0
+# X/Y = extrusion width of one filament line (PrusaSlicer extrusion_width 0.45, nozzle 0.4)
+XWIDTH 0.45
+YWIDTH 0.45
+# Z = layer height (layer_height / first_layer_height 0.2)
 ZWIDTH 0.2
 
-# 3D printer dimentions (mm)
-FULLX 40.0
-FULLY 40.0
-FULLZ 0.8
+# 3D printer dimentions (mm) — simulated domain, from bed origin (0,0,0)
+# fitted to 65x5base_0.4n_0.2mm_PLA_COREONEINDX_4h18m.gcode:
+# extrusion reaches X 195.7, Y 193.2, Z 82.6 (413 layers); multiples of the element size
+FULLX 196.2
+FULLY 193.5
+FULLZ 82.6
 
 # Material (SI — converted to mm-consistent units in read_settings)
 # W/(m*K)
@@ -22,7 +26,8 @@ SPECIFIC_HEAT 1800
 
 # Celsius
 AMBIENT_TEMPERATURE 20
-EXTRUDE_TEMPERATURE 210
+# initial hotend temp; G-code M104/M109 override it (225, first layer 230)
+EXTRUDE_TEMPERATURE 225
 BED_TEMPERATURE 60
 # for Gauss (2 by default)
 INTEGRATION_POINTS 2
@@ -30,3 +35,5 @@ INTEGRATION_POINTS 2
 SIMULATION_TIME_STEP 1.0
 # seconds — hard stop (0 = run full G-code timeline)
 SIMULATION_TIME 1000
+# seconds between snapshots saved for visualization (0 = every step; large prints need > 0)
+HISTORY_INTERVAL 10

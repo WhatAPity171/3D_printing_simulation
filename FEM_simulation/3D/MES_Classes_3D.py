@@ -256,6 +256,16 @@ class Grid:
         All HEX8 elements whose axis-aligned cells are intersected by the segment (mm).
         Uses 3D grid traversal (DDA); order follows the segment from start to end.
         """
+        return [
+            self.elems[self.element_index(ex, ey, ez)]
+            for ex, ey, ez in self.find_cells_along_segment(x0, y0, z0, x1, y1, z1)
+        ]
+
+    def find_cells_along_segment(self, x0, y0, z0, x1, y1, z1):
+        """
+        Like find_elements_along_segment, but returns (ex, ey, ez) cell indices and needs
+        only the grid metadata (no Node/Element objects), so it works on huge meshes.
+        """
         nex, ney, nez = self._n_elems()
         wx, wy, wz = self.width_x, self.width_y, self.width_z
         if nex <= 0 or ney <= 0 or nez <= 0 or wx <= 0 or wy <= 0 or wz <= 0:
@@ -273,8 +283,7 @@ class Grid:
         dy = y1 - y0
         dz = z1 - z0
         if abs(dx) + abs(dy) + abs(dz) < 1e-15:
-            elem = self.find_element(x0, y0, z0)
-            return [elem] if elem is not None else []
+            return [self._clamp_cell(x0 / wx, y0 / wy, z0 / wz, nex, ney, nez)]
 
         ex, ey, ez = self._clamp_cell(x0 / wx, y0 / wy, z0 / wz, nex, ney, nez)
         ex_end, ey_end, ez_end = self._clamp_cell(x1 / wx, y1 / wy, z1 / wz, nex, ney, nez)
@@ -306,7 +315,7 @@ class Grid:
             key = (ex, ey, ez)
             if key not in seen:
                 seen.add(key)
-                out.append(self.elems[self.element_index(ex, ey, ez)])
+                out.append(key)
             if ex == ex_end and ey == ey_end and ez == ez_end:
                 break
             if t_max_x <= t_max_y and t_max_x <= t_max_z:

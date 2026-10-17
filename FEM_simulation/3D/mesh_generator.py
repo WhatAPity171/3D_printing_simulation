@@ -45,9 +45,9 @@ class MeshGenerator:
         if self.width_x <= 0 or self.width_y <= 0 or self.width_z <= 0:
             raise ValueError("Element widths must be positive.")
 
-        self.nx = int(self.full_width_x / self.width_x) + 1
-        self.ny = int(self.full_width_y / self.width_y) + 1
-        self.nz = int(self.full_width_z / self.width_z) + 1
+        self.nx = int(self.full_width_x / self.width_x + 1e-9) + 1
+        self.ny = int(self.full_width_y / self.width_y + 1e-9) + 1
+        self.nz = int(self.full_width_z / self.width_z + 1e-9) + 1
 
     def _sync_grid_meta(self):
         g = self.grid

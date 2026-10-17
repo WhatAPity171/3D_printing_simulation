@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import numpy as np
 
 from g_code_translation import GCodeTranslation, ProcessStep, ToolpathSegment
-from mesh_generator import MeshGenerator
-from mes_classes_3D import Element, ElemUniv, FACE_NODES, GlobalData, Grid, obliczeniaWKroku
+from mes_classes_3D import ElemUniv, GlobalData, Grid
 from simulation_history import SimulationHistory
+from sparse_thermal import SparseThermalModel
 
 _BASE_DIR = Path(__file__).resolve().parent
 _SETTINGS_FILE = "simulation_settings.txt"
@@ -21,6 +22,7 @@ _MIN_THERMAL_DT_S = 1e-6
 # filled by read_settings (process params not on GlobalData)
 _T_EXTRUDE = 210.0
 _T_BED = 60.0
+_HISTORY_INTERVAL = 0.0  # s between saved snapshots (0 = every thermal step)
 
 
 def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = None) -> None:
@@ -28,8 +30,9 @@ def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = Non
     Load mesh geometry + material + process params from simulation_settings.txt.
     Material is written in SI (W/m·K, W/m²·K, kg/m³) and converted to mm units.
     """
-    global _T_EXTRUDE, _T_BED
+    global _T_EXTRUDE, _T_BED, _HISTORY_INTERVAL
     path = settings_path or _SETTINGS_PATH
+    _HISTORY_INTERVAL = 0.0  # optional key: don't keep a value from a previous settings file
     npc = glob.npc
 
     with open(path, "r", encoding="utf-8") as file:
@@ -73,13 +76,16 @@ def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = Non
                 grid.full_width_z = float(raw)
             elif key == "BED_TEMPERATURE":
                 _T_BED = float(raw)
+            elif key == "HISTORY_INTERVAL":
+                _HISTORY_INTERVAL = float(raw)
 
+    # +1e-9: 82.6 / 0.2 == 412.99999999999994 would otherwise drop the last layer
     if grid.width_x > 0 and grid.full_width_x > 0:
-        grid.nx = int(grid.full_width_x / grid.width_x) + 1
+        grid.nx = int(grid.full_width_x / grid.width_x + 1e-9) + 1
     if grid.width_y > 0 and grid.full_width_y > 0:
-        grid.ny = int(grid.full_width_y / grid.width_y) + 1
+        grid.ny = int(grid.full_width_y / grid.width_y + 1e-9) + 1
     if grid.width_z > 0 and grid.full_width_z > 0:
-        grid.nz = int(grid.full_width_z / grid.width_z) + 1
+        grid.nz = int(grid.full_width_z / grid.width_z + 1e-9) + 1
 
     # SI -> mm: k/1000, alpha/1e6, rho/1e9; c unchanged
     glob.conductivity /= 1000.0
@@ -93,90 +99,27 @@ def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = Non
         glob.simulationTimeStep = 2.0
 
 
-def _allocate_global(glob: GlobalData, grid: Grid) -> None:
-    glob.nNode = grid.nNode
-    glob.nElem = grid.nElem
-    glob.MatrixH = np.zeros((grid.nNode, grid.nNode))
-    glob.MatrixC = np.zeros((grid.nNode, grid.nNode))
-    glob.P = np.zeros(grid.nNode)
-    grid.attach_glob(glob)
-
-
-def reset_matrices(glob: GlobalData, grid: Grid) -> None:
-    glob.MatrixH[:, :] = 0.0
-    glob.MatrixC[:, :] = 0.0
-    glob.P[:] = 0.0
-    for elem in grid.elems:
-        if not elem.is_active():
-            continue
-        elem.H[:, :] = 0.0
-        elem.C[:, :] = 0.0
-        elem.P[:] = 0.0
-
-
-def freeze_inactive_dofs(A, b, t0, grid: Grid) -> None:
-    active_nodes = set()
-    for elem in grid.elems:
-        if elem.is_active():
-            active_nodes.update(elem.ID)
-
-    for i in range(A.shape[0]):
-        if (i + 1) not in active_nodes:
-            A[i, :] = 0.0
-            A[i, i] = 1.0
-            b[i] = t0[i]
-
-
-def apply_extrusion_temperature(elem: Element, t0: np.ndarray, T_new: float) -> None:
-    for nid in elem.ID:
-        t0[nid - 1] = T_new
-
-
 def tip_to_mesh_xyz(x: float, y: float, z: float, grid: Grid) -> tuple[float, float, float]:
     z_hit = max(0.0, z - 0.5 * grid.width_z)
     return x, y, z_hit
 
 
-def elements_along_segment(grid: Grid, seg: ToolpathSegment) -> list[Element]:
+def cells_along_segment(grid: Grid, seg: ToolpathSegment) -> list[tuple[int, int, int]]:
     x0, y0, z0 = tip_to_mesh_xyz(seg.x0, seg.y0, seg.z0, grid)
     x1, y1, z1 = tip_to_mesh_xyz(seg.x1, seg.y1, seg.z1, grid)
-    return grid.find_elements_along_segment(x0, y0, z0, x1, y1, z1)
+    return grid.find_cells_along_segment(x0, y0, z0, x1, y1, z1)
 
 
-def activate_from_step(grid: Grid, step: ProcessStep, t0: np.ndarray) -> tuple[list[Element], list[Element]]:
-    seen: set[int] = set()
-    touched: list[Element] = []
-    newly: list[Element] = []
+def activate_from_step(model: SparseThermalModel, step: ProcessStep) -> tuple[int, list[int]]:
+    """Activate cells along the step's moves; returns (cells touched, new element indices)."""
+    touched: set[tuple[int, int, int]] = set()
+    newly: list[int] = []
     for seg in step.segments:
-        for elem in elements_along_segment(grid, seg):
-            if elem.i not in seen:
-                seen.add(elem.i)
-                touched.append(elem)
-            if elem.is_active():
-                continue
-            elem.activate()
-            apply_extrusion_temperature(elem, t0, seg.T_extrude)
-            newly.append(elem)
-    return touched, newly
-
-def apply_Dirichlet_boundary_conditions(A: np.ndarray, b: np.ndarray, grid: Grid, t0: np.ndarray, T_bed: float) -> None:
-    for elem in grid.elems:
-        if elem.ez == 0 and elem.is_active():
-            for nid in elem.ID[:4]:
-                t0[nid - 1] = T_bed
-                A[nid - 1, :] = 0.0
-                A[nid - 1, nid - 1] = 1.0
-                b[nid - 1] = t0[nid - 1]
-
-
-def thermal_step(glob: GlobalData, grid: Grid, t0: np.ndarray, dt: float) -> np.ndarray:
-    reset_matrices(glob, grid)
-    obliczeniaWKroku(glob, grid)
-    A = glob.MatrixH + glob.MatrixC / dt
-    b = (glob.MatrixC / dt) @ t0 + glob.P
-    freeze_inactive_dofs(A, b, t0, grid)
-    apply_Dirichlet_boundary_conditions(A, b, grid, t0, _T_BED)
-    return np.linalg.solve(A, b)
+        for cell in cells_along_segment(model.grid, seg):
+            touched.add(cell)
+            if model.activate(cell, seg.T_extrude):
+                newly.append(model.n_elems - 1)
+    return len(touched), newly
 
 
 def full_simulation(
@@ -186,15 +129,12 @@ def full_simulation(
 ):
     gcode_path = Path(gcode_file) if gcode_file else _GCODE_PATH
 
-    grid = Grid()
+    grid = Grid()  # metadata only: cells/nodes are created lazily by the model
     glob = GlobalData(2)
     read_settings(grid, glob, settings_path=settings_path)
 
-    MeshGenerator(grid)
-
-    _allocate_global(glob, grid)
     t_ambient = glob.Tot
-    t0 = np.full(grid.nNode, t_ambient)
+    model = SparseThermalModel(grid, glob, t_ambient, _T_BED)
     dt_target = glob.simulationTimeStep
     t_max = glob.simulationTime
 
@@ -211,14 +151,16 @@ def full_simulation(
         f"split target {dt_target:.2f} s, "
         f"hotend seed {_T_EXTRUDE:.0f} C\n"
     )
+    n_cells = (grid.nx - 1) * (grid.ny - 1) * (grid.nz - 1)
     print(
-        f"Mesh: {grid.nNode} nodes, {grid.nElem} elems, "
+        f"Mesh: {grid.nx}x{grid.ny}x{grid.nz} nodes, {n_cells} cells (created on activation), "
         f"domain {grid.full_width_x}x{grid.full_width_y}x{grid.full_width_z} mm\n"
     )
 
-    history = SimulationHistory.from_grid(grid, t_ambient, _T_EXTRUDE, _T_BED)
+    history = SimulationHistory(t_ambient, _T_EXTRUDE, _T_BED)
+    last_record = -np.inf
+    wall_start = time.perf_counter()
 
-    n_active = 0
     sim_time = 0.0
     for idx, step in enumerate(steps, start=1):
         if t_max > 0.0 and sim_time >= t_max:
@@ -229,14 +171,7 @@ def full_simulation(
         if t_max > 0.0 and sim_time + dt > t_max:
             dt = t_max - sim_time
 
-        newly: list[Element] = []
-        touched: list[Element] = []
-
-        if step.extruding:
-            touched, newly = activate_from_step(grid, step, t0)
-
-        bc = grid.compute_boundary_conditions(glob=glob)
-        n_active = sum(1 for e in grid.elems if e.is_active())
+        n_touched, newly = activate_from_step(model, step) if step.extruding else (0, [])
 
         print(
             f"--- step {idx}/{len(steps)} [{step.kind}] --- "
@@ -245,58 +180,59 @@ def full_simulation(
         if step.extruding:
             T_used = sorted({seg.T_extrude for seg in step.segments})
             print(
-                f"  elements along path: {len(touched)}, "
-                f"newly activated: {len(newly)}, active total: {n_active}, "
+                f"  elements along path: {n_touched}, "
+                f"newly activated: {len(newly)}, active total: {model.n_elems}, "
                 f"T_extrude={T_used}"
             )
         else:
-            print(f"  travel / cooling only, active total: {n_active}")
+            print(f"  travel / cooling only, active total: {model.n_elems}")
 
-        if n_active == 0:
+        if model.n_elems == 0:
             print("  no active elements yet\n")
             continue
         if dt < _MIN_THERMAL_DT_S:
             print("  skip thermal (zero duration)\n")
             continue
 
-        t0 = thermal_step(glob, grid, t0, dt)
+        t_step = time.perf_counter()
+        T = model.step(dt)
         sim_time += dt
-        last = step.segments[-1]
-        history.record(sim_time, t0, grid, step.kind, nozzle=(last.x1, last.y1, last.z1))
-        active_ids = sorted({nid for e in grid.elems if e.is_active() for nid in e.ID})
-        t_active = t0[[i - 1 for i in active_ids]]
+        t_step = time.perf_counter() - t_step
+
+        if sim_time - last_record >= _HISTORY_INTERVAL - 1e-9 or idx == len(steps) or (t_max > 0.0 and sim_time >= t_max):
+            last = step.segments[-1]
+            history.record(sim_time, model, step.kind, nozzle=(last.x1, last.y1, last.z1))
+            last_record = sim_time
+
+        line = f"  sim_t={sim_time:.2f} s, nodes={model.n_nodes}, "
         if newly:
-            new_ids = sorted({nid for e in newly for nid in e.ID})
-            t_new = t0[[i - 1 for i in new_ids]]
-            print(
-                f"  sim_t={sim_time:.2f} s, BC={len(bc)}, "
-                f"T new={t_new.min():.1f}/{t_new.max():.1f}, "
-                f"T all={t_active.min():.1f}/{t_active.max():.1f}\n"
-            )
-        else:
-            print(
-                f"  sim_t={sim_time:.2f} s, BC={len(bc)}, "
-                f"T all={t_active.min():.1f}/{t_active.max():.1f}\n"
-            )
+            t_new = T[model.nodes_of(newly)]
+            line += f"T new={t_new.min():.1f}/{t_new.max():.1f}, "
+        print(line + f"T all={T.min():.1f}/{T.max():.1f}, solve {t_step:.2f} s\n")
+
+    # make sure the final state is in the history
+    if model.n_nodes and (not history.snapshots or history.snapshots[-1].time < sim_time):
+        history.record(sim_time, model, "end")
 
     print("Done.")
-    print(f"Simulated print timeline: {sim_time:.2f} s")
-    print(f"Final active elements: {n_active}/{grid.nElem}")
-    print(f"Final BC ({len(glob.BC)}): {glob.BC}")
+    print(f"Simulated print timeline: {sim_time:.2f} s (wall {time.perf_counter() - wall_start:.1f} s)")
+    print(f"Final active elements: {model.n_elems}, nodes: {model.n_nodes}, H+C: {model.memory_mb():.1f} MB")
     if history_path is not None and len(history):
         print(f"History ({len(history)} snapshots) saved: {history.save(history_path)}")
-    return grid, glob, t0, gct, history
+    return model, gct, history
 
 
 if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Thermal FEM simulation of the 3D printing process.")
+    parser.add_argument("gcode", nargs="?", type=Path, help="G-code file (default: test_square_prusa.gcode)")
+    parser.add_argument("--settings", type=Path, help="settings file (default: simulation_settings.txt)")
     parser.add_argument("--show", action="store_true", help="open the interactive temperature viewer")
     parser.add_argument("--gif", type=Path, help="save temperature animation (.gif / .mp4)")
     args = parser.parse_args()
 
-    *_, history = full_simulation()
+    *_, history = full_simulation(args.gcode, settings_path=args.settings)
     if args.gif or args.show:
         import visualization
 

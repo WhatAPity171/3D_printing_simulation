@@ -24,6 +24,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import animation, cm, colors
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.collections import PolyCollection
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
 from matplotlib.tri import Triangulation
@@ -34,19 +35,36 @@ from simulation_history import SimulationHistory, Snapshot
 
 _FACE_NODES = np.array(FACE_NODES)
 _TOP_FACE = 2
+_MAX_QUADS = 150_000  # total sub-quads drawn in the 3D view
+_MAX_EDGES = 5_000    # draw element outlines only below this many faces
 
 
-def exterior_faces(elem_cells: np.ndarray, active: np.ndarray) -> list[tuple[int, int]]:
-    """(element index, face index) of active-element faces without an active neighbor."""
-    act_idx = np.flatnonzero(active)
-    occupied = {tuple(elem_cells[i]) for i in act_idx}
-    out = []
-    for i in act_idx:
-        ex, ey, ez = elem_cells[i]
-        for f, (dx, dy, dz) in enumerate(FACE_NEIGHBOR):
-            if (ex + dx, ey + dy, ez + dz) not in occupied:
-                out.append((int(i), f))
-    return out
+def _cell_keys(cells: np.ndarray, dims: np.ndarray) -> np.ndarray:
+    """Unique int64 key per (ex, ey, ez); cells are shifted by 1 so neighbors at -1 stay valid."""
+    c = cells + 1
+    return (c[:, 2] * dims[1] + c[:, 1]) * dims[0] + c[:, 0]
+
+
+def exterior_faces(elem_cells: np.ndarray, n_active: int, skip_bed: bool = True) -> list[tuple[int, int]]:
+    """(element index, face index) of faces of elements [0, n_active) without an active neighbor."""
+    cells = elem_cells[:n_active]
+    if not len(cells):
+        return []
+    dims = cells.max(axis=0) + 3
+    keys = np.sort(_cell_keys(cells, dims))
+    out_e, out_f = [], []
+    for f, d in enumerate(FACE_NEIGHBOR):
+        nb = _cell_keys(cells + np.array(d), dims)
+        pos = np.minimum(np.searchsorted(keys, nb), len(keys) - 1)
+        free = keys[pos] != nb
+        if skip_bed and f == 0:
+            free &= cells[:, 2] > 0  # bottom faces lying on the bed are never visible
+        idx = np.flatnonzero(free)
+        out_e.append(idx)
+        out_f.append(np.full(len(idx), f))
+    e, f = np.concatenate(out_e), np.concatenate(out_f)
+    order = np.lexsort((f, e))
+    return list(zip(e[order].tolist(), f[order].tolist()))
 
 
 def interpolated_face_quads(
@@ -66,6 +84,8 @@ def interpolated_face_quads(
     P = hist.nodes[corner_ids]                                        # (F, 4, 3)
     Tc = T[corner_ids]                                                # (F, 4)
 
+    # keep big meshes drawable: at most ~_MAX_QUADS sub-quads in total
+    subdiv = max(1, min(subdiv, int(np.sqrt(_MAX_QUADS / len(faces)))))
     len_u = np.linalg.norm(P[:, 1] - P[:, 0], axis=1)
     len_v = np.linalg.norm(P[:, 3] - P[:, 0], axis=1)
     ref = max(len_u.max(), len_v.max())
@@ -96,17 +116,15 @@ def interpolated_face_quads(
     return np.concatenate(quads), np.concatenate(temps)
 
 
-def top_surface(hist: SimulationHistory, active: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def top_surface(hist: SimulationHistory, n_active: int) -> tuple[np.ndarray, np.ndarray]:
     """Top face of the highest active element in every (ex, ey) column -> (F, 4) node ids, (F,) elem ids."""
-    top: dict[tuple[int, int], int] = {}
-    for i in np.flatnonzero(active):
-        ex, ey, ez = hist.elem_cells[i]
-        j = top.get((ex, ey))
-        if j is None or hist.elem_cells[j][2] < ez:
-            top[(ex, ey)] = int(i)
-    elems = np.array(sorted(top.values()), dtype=int)
-    if elems.size == 0:
-        return np.zeros((0, 4), dtype=int), elems
+    cells = hist.elem_cells[:n_active]
+    if not len(cells):
+        return np.zeros((0, 4), dtype=int), np.zeros(0, dtype=int)
+    col = cells[:, 1] * (cells[:, 0].max() + 1) + cells[:, 0]
+    order = np.lexsort((cells[:, 2], col))           # by column, then by height
+    last = np.r_[col[order][1:] != col[order][:-1], True]
+    elems = np.sort(order[last])
     return hist.elem_nodes[elems[:, None], _FACE_NODES[_TOP_FACE]], elems
 
 
@@ -136,7 +154,11 @@ class TemperatureView:
             t_range = (float(t_all.min()), float(t_all.max())) if t_all.size else (hist.t_ambient, hist.t_extrude)
         self.norm = colors.Normalize(*t_range)
 
-        self.extent = hist.nodes.max(axis=0) - hist.nodes.min(axis=0)
+        # printed part bounding box, padded in XY, from the bed (z = 0) up
+        lo, hi = hist.nodes.min(axis=0), hist.nodes.max(axis=0)
+        pad = 0.08 * max(hi[0] - lo[0], hi[1] - lo[1])
+        self.origin = np.array([lo[0] - pad, lo[1] - pad, 0.0])
+        self.extent = np.array([hi[0] - lo[0] + 2 * pad, hi[1] - lo[1] + 2 * pad, hi[2]])
         lx, ly, lz = self.extent
         if z_scale is None:  # thin layers: stretch Z so the part is readable
             z_scale = max(1.0, 0.25 * max(lx, ly) / lz) if lz > 0 else 1.0
@@ -162,7 +184,7 @@ class TemperatureView:
         )
 
     def _active_T(self, snap: Snapshot) -> np.ndarray:
-        ids = np.unique(self.hist.elem_nodes[snap.active])
+        ids = np.unique(self.hist.elem_nodes[:snap.n_active])
         return snap.T[ids]
 
     def _draw_3d(self, snap: Snapshot) -> None:
@@ -172,17 +194,17 @@ class TemperatureView:
         ax.view_init(elev=elev, azim=azim)
 
         lx, ly, lz = self.extent
-        x0, y0, z0 = self.hist.nodes.min(axis=0)
+        x0, y0, z0 = self.origin
         bed = np.array([[x0, y0, z0], [x0 + lx, y0, z0], [x0 + lx, y0 + ly, z0], [x0, y0 + ly, z0]])
         ax.add_collection3d(Poly3DCollection([bed], facecolor=(0.6, 0.6, 0.65, 0.15), edgecolor=(0.4, 0.4, 0.45, 0.6)))
 
-        faces = exterior_faces(self.hist.elem_cells, snap.active)
+        faces = exterior_faces(self.hist.elem_cells, snap.n_active)
         quads, temps = interpolated_face_quads(self.hist, snap.T, faces, self.subdiv)
         if len(quads):
-            ax.add_collection3d(Poly3DCollection(
-                quads, facecolors=self.cmap(self.norm(temps)), edgecolors="none", linewidths=0
-            ))
-        if self.show_edges and faces:
+            rgba = self.cmap(self.norm(temps))
+            # edges in the face color hide anti-aliasing seams between sub-quads
+            ax.add_collection3d(Poly3DCollection(quads, facecolors=rgba, edgecolors=rgba, linewidths=0.3))
+        if self.show_edges and 0 < len(faces) <= _MAX_EDGES:
             e_idx = np.array([e for e, _ in faces])
             f_idx = np.array([f for _, f in faces])
             pts = self.hist.nodes[self.hist.elem_nodes[e_idx[:, None], _FACE_NODES[f_idx]]]
@@ -191,7 +213,7 @@ class TemperatureView:
 
         if np.all(np.isfinite(snap.nozzle)):
             nx_, ny_, nz_ = snap.nozzle
-            ax.plot([nx_, nx_], [ny_, ny_], [nz_, nz_ + 0.6 * lz + 0.2], color="deepskyblue", lw=2)
+            ax.plot([nx_, nx_], [ny_, ny_], [nz_, nz_ + 0.5 * lz], color="deepskyblue", lw=2)
             ax.scatter([nx_], [ny_], [nz_], color="deepskyblue", s=25, depthshade=False)
 
         ax.set_xlim(x0, x0 + lx)
@@ -207,20 +229,19 @@ class TemperatureView:
         ax = self.ax2d
         ax.cla()
         lx, ly, _ = self.extent
-        x0, y0, _ = self.hist.nodes.min(axis=0)
+        x0, y0, _ = self.origin
         ax.add_patch(plt.Rectangle((x0, y0), lx, ly, facecolor=(0.6, 0.6, 0.65, 0.15), edgecolor=(0.4, 0.4, 0.45, 0.6)))
 
-        quads, elems = top_surface(self.hist, snap.active)
+        quads, elems = top_surface(self.hist, snap.n_active)
         if len(quads):
             used, inv = np.unique(quads, return_inverse=True)
             inv = inv.reshape(quads.shape)
             tris = np.concatenate([inv[:, [0, 1, 2]], inv[:, [0, 2, 3]]])
             tri = Triangulation(self.hist.nodes[used, 0], self.hist.nodes[used, 1], tris)
             ax.tripcolor(tri, snap.T[used], shading="gouraud", cmap=self.cmap, norm=self.norm)
-            if self.show_edges:
-                pts = self.hist.nodes[quads][:, :, :2]
-                for p in pts:
-                    ax.add_patch(plt.Polygon(p, fill=False, edgecolor=(0, 0, 0, 0.2), lw=0.4))
+            if self.show_edges and len(quads) <= _MAX_EDGES:
+                ax.add_collection(PolyCollection(self.hist.nodes[quads][:, :, :2], facecolors="none",
+                                                 edgecolors=(0, 0, 0, 0.2), linewidths=0.4))
             top_z = self.hist.nodes[quads[:, 0], 2]
             ax.text(0.01, 0.99, f"top surface, z up to {top_z.max():.2f} mm", transform=ax.transAxes,
                     va="top", fontsize=8, color="0.3")
