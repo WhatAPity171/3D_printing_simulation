@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -10,10 +11,14 @@ from pathlib import Path
 # token: letter + number (X10.5, F1200, E-0.2, ...)
 _TOKEN_RE = re.compile(r"([A-Za-z])([+-]?(?:\d+\.?\d*|\.\d+))")
 
+# arc linearization (G2/G3): max chord deviation and max chord length in mm
+ARC_CHORD_TOL_MM = 0.05
+ARC_MAX_SEG_MM = 1.0
+
 
 @dataclass
 class ToolpathSegment:
-    """One linear move (G0/G1) in mm."""
+    """One linear move in mm (G0/G1, or one chord of a G2/G3 arc)."""
 
     x0: float
     y0: float
@@ -153,6 +158,9 @@ class GCodeTranslation:
             if g in (0, 1):
                 self._parse_move(tokens, line_no, raw, travel=(g == 0))
                 return
+            if g in (2, 3):
+                self._parse_arc(tokens, line_no, raw, clockwise=(g == 2))
+                return
             # other G-codes ignored for v1 (G28, G29, ...)
             return
 
@@ -207,6 +215,102 @@ class GCodeTranslation:
                     T_extrude=self.T_extrude,
                 )
             )
+
+        self.x, self.y, self.z, self.e = x1, y1, z1, e1
+
+    def _parse_arc(self, tokens: dict, line_no: int, raw: str, clockwise: bool) -> None:
+        """G2 (CW) / G3 (CCW) arc in the XY plane, split into linear segments."""
+        if "I" not in tokens and "J" not in tokens and "R" not in tokens:
+            # no arc geometry -> behaves like a linear move
+            self._parse_move(tokens, line_no, raw, travel=False)
+            return
+        if "F" in tokens:
+            self.f = tokens["F"] * self.unit_scale  # mm/min
+
+        x0, y0, z0, e0 = self.x, self.y, self.z, self.e
+
+        def axis(name: str, current: float) -> float:
+            if name not in tokens:
+                return current
+            val = tokens[name] * self.unit_scale
+            if name == "E":
+                return val if self.absolute_e else current + val
+            return val if self.absolute_xyz else current + val
+
+        x1 = axis("X", x0)
+        y1 = axis("Y", y0)
+        z1 = axis("Z", z0)
+        e1 = axis("E", e0)
+
+        # arc centre: I/J are always relative to the start point
+        if "I" in tokens or "J" in tokens:
+            cx = x0 + tokens.get("I", 0.0) * self.unit_scale
+            cy = y0 + tokens.get("J", 0.0) * self.unit_scale
+        else:
+            r = tokens["R"] * self.unit_scale
+            dx, dy = x1 - x0, y1 - y0
+            d = math.hypot(dx, dy)
+            if d < 1e-12 or abs(r) < 1e-12:
+                self.warnings.append(f"L{line_no}: R-form arc with zero chord/radius ignored")
+                self.x, self.y, self.z, self.e = x1, y1, z1, e1
+                return
+            h = math.sqrt(max(0.0, r * r - d * d / 4.0))
+            # R > 0: short arc (<= 180 deg), R < 0: long arc
+            sign = 1.0 if clockwise == (r < 0.0) else -1.0
+            cx = (x0 + x1) / 2.0 - sign * h * dy / d
+            cy = (y0 + y1) / 2.0 + sign * h * dx / d
+
+        radius = math.hypot(x0 - cx, y0 - cy)
+        if radius < 1e-9:
+            self.warnings.append(f"L{line_no}: arc with zero radius treated as linear move")
+            self.x, self.y, self.z, self.e = x0, y0, z0, e0
+            self._parse_move(tokens, line_no, raw, travel=False)
+            return
+
+        a0 = math.atan2(y0 - cy, x0 - cx)
+        a1 = math.atan2(y1 - cy, x1 - cx)
+        sweep = a1 - a0
+        if clockwise:
+            if sweep >= -1e-9:
+                sweep -= 2.0 * math.pi
+        elif sweep <= 1e-9:
+            sweep += 2.0 * math.pi
+        # end == start -> full circle (handled by the wrap above)
+
+        # angular step limited by chord tolerance and max chord length
+        if ARC_CHORD_TOL_MM < radius:
+            d_tol = 2.0 * math.acos(1.0 - ARC_CHORD_TOL_MM / radius)
+        else:
+            d_tol = math.pi
+        d_len = 2.0 * math.asin(min(1.0, ARC_MAX_SEG_MM / (2.0 * radius)))
+        n = max(1, math.ceil(abs(sweep) / min(d_tol, d_len)))
+
+        extruding = e1 > e0 + 1e-9
+        px, py, pz, pe = x0, y0, z0, e0
+        for i in range(1, n + 1):
+            if i == n:
+                qx, qy, qz, qe = x1, y1, z1, e1
+            else:
+                a = i / n
+                ang = a0 + a * sweep
+                qx = cx + radius * math.cos(ang)
+                qy = cy + radius * math.sin(ang)
+                qz = z0 + a * (z1 - z0)
+                qe = e0 + a * (e1 - e0)
+            if abs(qx - px) + abs(qy - py) + abs(qz - pz) > 1e-12:
+                self.segments.append(
+                    ToolpathSegment(
+                        x0=px, y0=py, z0=pz,
+                        x1=qx, y1=qy, z1=qz,
+                        feedrate_mm_min=self.f,
+                        extruding=extruding,
+                        e0=pe, e1=qe,
+                        line_no=line_no,
+                        raw=raw.strip(),
+                        T_extrude=self.T_extrude,
+                    )
+                )
+            px, py, pz, pe = qx, qy, qz, qe
 
         self.x, self.y, self.z, self.e = x1, y1, z1, e1
 
