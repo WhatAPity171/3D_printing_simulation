@@ -23,6 +23,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import animation, cm, colors
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
 from matplotlib.tri import Triangulation
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
@@ -119,7 +121,9 @@ class TemperatureView:
         z_scale: float | None = None,
         t_range: tuple[float, float] | None = None,
         show_edges: bool = True,
+        fig: Figure | None = None,
     ):
+        """Pass `fig` to draw into an existing Figure (e.g. embedded in a Tk window)."""
         if not hist.snapshots:
             raise ValueError("History has no snapshots.")
         self.hist = hist
@@ -138,7 +142,7 @@ class TemperatureView:
             z_scale = max(1.0, 0.25 * max(lx, ly) / lz) if lz > 0 else 1.0
         self.z_scale = z_scale
 
-        self.fig = plt.figure(figsize=(13, 6.2))
+        self.fig = fig if fig is not None else plt.figure(figsize=(13, 6.2))
         gs = self.fig.add_gridspec(1, 3, width_ratios=[1.45, 1.0, 0.05], wspace=0.3)
         self.ax3d = self.fig.add_subplot(gs[0, 0], projection="3d")
         self.ax2d = self.fig.add_subplot(gs[0, 1])
@@ -265,25 +269,30 @@ def show_interactive(hist: SimulationHistory, start: int = -1, **view_kw) -> Non
     plt.show()
 
 
+def _offscreen_figure() -> Figure:
+    # not registered with pyplot, so saving files works from inside a GUI app too
+    fig = Figure(figsize=(13, 6.2))
+    FigureCanvasAgg(fig)
+    return fig
+
+
 def save_snapshot(hist: SimulationHistory, path: str | Path, frame: int = -1, dpi: int = 130, **view_kw) -> Path:
-    view = TemperatureView(hist, **view_kw)
+    view = TemperatureView(hist, fig=_offscreen_figure(), **view_kw)
     view.draw(frame % len(hist))
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     view.fig.savefig(path, dpi=dpi, bbox_inches="tight")
-    plt.close(view.fig)
     return path
 
 
 def save_animation(hist: SimulationHistory, path: str | Path, fps: float = 3.0, dpi: int = 90, **view_kw) -> Path:
     """GIF (Pillow) or MP4 (needs ffmpeg) depending on the extension."""
-    view = TemperatureView(hist, **view_kw)
+    view = TemperatureView(hist, fig=_offscreen_figure(), **view_kw)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     writer = animation.FFMpegWriter(fps=fps) if path.suffix.lower() == ".mp4" else animation.PillowWriter(fps=fps)
     anim = animation.FuncAnimation(view.fig, view.draw, frames=len(hist), repeat=False)
     anim.save(path, writer=writer, dpi=dpi)
-    plt.close(view.fig)
     return path
 
 
