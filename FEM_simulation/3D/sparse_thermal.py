@@ -20,9 +20,17 @@ Memory layout:
   allocated with np.zeros so the OS only backs the pages that get touched;
 - only the reduced system is stored: H_ff, C_ff (free × free) and the coupling
   H_fd, C_fd (free × bed nodes); bed rows are never needed;
-- (H + C/dt) is never formed for large systems: CG applies H and C separately.
+- (H + C/dt) is never formed for large systems on the CPU: CG applies H and C separately.
+
+GPU (optional, CuPy): for large systems H_ff and C_ff are uploaded each step, A = H + C/dt
+is formed on the GPU and CG runs there; everything is freed after the solve, because
+matrix sizes change every step and CuPy's memory pool would otherwise keep growing
+(on Windows the overflow spills into system RAM). Assembly stays on the CPU.
 """
 from __future__ import annotations
+
+import time
+import warnings
 
 import numpy as np
 import scipy.sparse as sp
@@ -42,6 +50,27 @@ _HEX_OFFSETS = np.array(  # (dix, diy, diz) of the 8 HEX8 nodes, local order as 
 # below this many unknowns a direct sparse solve is fast and exact; above, warm-started CG
 _DIRECT_SOLVE_MAX = 20_000
 _CG_RTOL = 1e-10
+# GPU CG pays off above roughly this many unknowns (measured on an RTX 2060 SUPER)
+_GPU_MIN_UNKNOWNS = 100_000
+
+_cupy = None
+
+
+def gpu_modules():
+    """(cupy, cupyx.scipy.sparse, cupyx.scipy.sparse.linalg) or None if CuPy/GPU is not usable."""
+    global _cupy
+    if _cupy is None:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # "CUDA path could not be detected" with pip CUDA libs
+                import cupy as cp
+                import cupyx.scipy.sparse as csp
+                import cupyx.scipy.sparse.linalg as cla
+            cp.cuda.runtime.getDeviceCount()
+            _cupy = (cp, csp, cla)
+        except Exception:
+            _cupy = False
+    return _cupy or None
 
 
 def box_element_matrices(wx: float, wy: float, wz: float, glob: GlobalData):
@@ -108,7 +137,8 @@ def _grow(m: sp.csr_matrix, shape: tuple[int, int]) -> sp.csr_matrix:
 class SparseThermalModel:
     """Active part of a structured HEX8 grid with an incrementally assembled reduced system."""
 
-    def __init__(self, grid: Grid, glob: GlobalData, t_ambient: float, t_bed: float):
+    def __init__(self, grid: Grid, glob: GlobalData, t_ambient: float, t_bed: float, device: str = "auto"):
+        """device: "cpu", "gpu" (CuPy, error if unavailable) or "auto" (GPU when available)."""
         self.grid = grid
         self.wx, self.wy, self.wz = grid.width_x, grid.width_y, grid.width_z
         self.nx, self.ny, self.nz = int(grid.nx), int(grid.ny), int(grid.nz)  # node counts
@@ -136,6 +166,16 @@ class SparseThermalModel:
         self.P_f = _Growable((), float)
 
         self._assembled = 0  # elements [0, _assembled) are in the matrices
+
+        device = device.lower()
+        if device not in ("auto", "cpu", "gpu"):
+            raise ValueError(f"device must be auto/cpu/gpu, got {device!r}")
+        if device == "gpu" and gpu_modules() is None:
+            raise RuntimeError("SOLVER_DEVICE gpu requested, but CuPy / CUDA GPU is not available.")
+        self.use_gpu = device != "cpu" and gpu_modules() is not None
+
+        # cumulative timings and CG iterations, for reporting
+        self.stats = {"assemble_s": 0.0, "solve_s": 0.0, "cg_iters": 0, "last_iters": 0}
 
     # --- topology -----------------------------------------------------------
     @property
@@ -212,6 +252,7 @@ class SparseThermalModel:
         e_first, e_end = self._assembled, self.n_elems
         if e_first == e_end:
             return
+        t0 = time.perf_counter()
         self._assembled = e_end
         conn = self.elem_nodes.view
         new = np.arange(e_first, e_end)
@@ -265,6 +306,7 @@ class SparseThermalModel:
         self.C_ff = _grow(self.C_ff, (nf, nf)) + sp.csr_matrix((cv[ff], (ri[ff], ci[ff])), shape=(nf, nf))
         self.H_fd = _grow(self.H_fd, (nf, nd)) + sp.csr_matrix((h[fd], (ri[fd], ci[fd])), shape=(nf, nd))
         self.C_fd = _grow(self.C_fd, (nf, nd)) + sp.csr_matrix((cv[fd], (ri[fd], ci[fd])), shape=(nf, nd))
+        self.stats["assemble_s"] += time.perf_counter() - t0
 
     # --- time step ----------------------------------------------------------
     def step(self, dt: float) -> np.ndarray:
@@ -282,19 +324,56 @@ class SparseThermalModel:
             rhs += (self.C_fd @ (T[fixed] - self.t_bed)) * inv_dt
 
         n = len(free)
+        t0 = time.perf_counter()
+        iters = 0
         if n <= _DIRECT_SOLVE_MAX:
             x = spla.spsolve((self.H_ff + self.C_ff * inv_dt).tocsc(), rhs) if n else rhs
+        elif self.use_gpu and n >= _GPU_MIN_UNKNOWNS:
+            x, iters = self._cg_gpu(rhs, Tf0, inv_dt)
         else:
             H, C = self.H_ff, self.C_ff
-            A = spla.LinearOperator((n, n), matvec=lambda v: H @ v + (C @ v) * inv_dt, dtype=float)
+            count = [0]  # matvecs ~ iterations (a CG callback slows scipy down a lot)
+
+            def matvec(v):
+                count[0] += 1
+                return H @ v + (C @ v) * inv_dt
+
+            A = spla.LinearOperator((n, n), matvec=matvec, dtype=float)
             M = sp.diags(1.0 / (H.diagonal() + C.diagonal() * inv_dt))
             x, info = spla.cg(A, rhs, x0=Tf0, rtol=_CG_RTOL, maxiter=5000, M=M)
             if info != 0:
                 raise RuntimeError(f"CG did not converge (info={info}, n={n})")
+            iters = count[0]
+        self.stats["solve_s"] += time.perf_counter() - t0
+        self.stats["cg_iters"] += iters
+        self.stats["last_iters"] = iters
 
         T[free] = x
         T[fixed] = self.t_bed
         return T
+
+    def _cg_gpu(self, rhs: np.ndarray, x0: np.ndarray, inv_dt: float) -> tuple[np.ndarray, int]:
+        cp, csp, cla = gpu_modules()
+        gH = csp.csr_matrix(self.H_ff)
+        gC = csp.csr_matrix(self.C_ff)
+        gC.data *= inv_dt  # in place: no extra copy of C on the card
+        A = gH + gC
+        del gH, gC
+        M = csp.diags(1.0 / A.diagonal())
+        count = [0]
+
+        def matvec(v):
+            count[0] += 1
+            return A @ v
+
+        op = cla.LinearOperator(A.shape, matvec=matvec, dtype=A.dtype)
+        x, info = cla.cg(op, cp.asarray(rhs), x0=cp.asarray(x0), rtol=_CG_RTOL, maxiter=5000, M=M)
+        if info != 0:
+            raise RuntimeError(f"GPU CG did not converge (info={info}, n={A.shape[0]})")
+        x = cp.asnumpy(x)
+        A = M = op = None  # release device arrays (A is also held by the matvec closure)
+        cp.get_default_memory_pool().free_all_blocks()
+        return x, count[0]
 
     # --- export ---------------------------------------------------------------
     def nodes_of(self, elem_ids) -> np.ndarray:

@@ -23,6 +23,7 @@ _MIN_THERMAL_DT_S = 1e-6
 _T_EXTRUDE = 210.0
 _T_BED = 60.0
 _HISTORY_INTERVAL = 0.0  # s between saved snapshots (0 = every thermal step)
+_SOLVER_DEVICE = "auto"  # cpu / gpu / auto (GPU via CuPy when available)
 
 
 def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = None) -> None:
@@ -30,9 +31,11 @@ def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = Non
     Load mesh geometry + material + process params from simulation_settings.txt.
     Material is written in SI (W/m·K, W/m²·K, kg/m³) and converted to mm units.
     """
-    global _T_EXTRUDE, _T_BED, _HISTORY_INTERVAL
+    global _T_EXTRUDE, _T_BED, _HISTORY_INTERVAL, _SOLVER_DEVICE
     path = settings_path or _SETTINGS_PATH
-    _HISTORY_INTERVAL = 0.0  # optional key: don't keep a value from a previous settings file
+    # optional keys: don't keep values from a previous settings file
+    _HISTORY_INTERVAL = 0.0
+    _SOLVER_DEVICE = "auto"
     npc = glob.npc
 
     with open(path, "r", encoding="utf-8") as file:
@@ -78,6 +81,8 @@ def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = Non
                 _T_BED = float(raw)
             elif key == "HISTORY_INTERVAL":
                 _HISTORY_INTERVAL = float(raw)
+            elif key == "SOLVER_DEVICE":
+                _SOLVER_DEVICE = raw.lower()
 
     # +1e-9: 82.6 / 0.2 == 412.99999999999994 would otherwise drop the last layer
     if grid.width_x > 0 and grid.full_width_x > 0:
@@ -133,7 +138,7 @@ def full_simulation(
     read_settings(grid, glob, settings_path=settings_path)
 
     t_ambient = glob.Tot
-    model = SparseThermalModel(grid, glob, t_ambient, _T_BED)
+    model = SparseThermalModel(grid, glob, t_ambient, _T_BED, device=_SOLVER_DEVICE)
     dt_target = glob.simulationTimeStep
     t_max = glob.simulationTime
 
@@ -153,7 +158,8 @@ def full_simulation(
     n_cells = (grid.nx - 1) * (grid.ny - 1) * (grid.nz - 1)
     print(
         f"Mesh: {grid.nx}x{grid.ny}x{grid.nz} nodes, {n_cells} cells (created on activation), "
-        f"domain {grid.full_width_x}x{grid.full_width_y}x{grid.full_width_z} mm\n"
+        f"domain {grid.full_width_x}x{grid.full_width_y}x{grid.full_width_z} mm, "
+        f"CG on {'GPU (CuPy)' if model.use_gpu else 'CPU'}\n"
     )
 
     # with a path, snapshot temperatures are written to disk as the run goes
@@ -208,7 +214,8 @@ def full_simulation(
         if len(newly):
             t_new = T[model.nodes_of(newly)]
             line += f"T new={t_new.min():.1f}/{t_new.max():.1f}, "
-        print(line + f"T all={T.min():.1f}/{T.max():.1f}, solve {t_step:.2f} s\n")
+        it = model.stats["last_iters"]
+        print(line + f"T all={T.min():.1f}/{T.max():.1f}, solve {t_step:.2f} s" + (f", CG {it} it" if it else "") + "\n")
 
     # make sure the final state is in the history
     if model.n_nodes and (not history.snapshots or history.snapshots[-1].time < sim_time):
@@ -217,6 +224,9 @@ def full_simulation(
     print("Done.")
     print(f"Simulated print timeline: {sim_time:.2f} s (wall {time.perf_counter() - wall_start:.1f} s)")
     print(f"Final active elements: {model.n_elems}, nodes: {model.n_nodes}, model arrays: {model.memory_mb():.1f} MB")
+    st = model.stats
+    print(f"Time in assembly {st['assemble_s']:.1f} s, linear solves {st['solve_s']:.1f} s "
+          f"({'GPU' if model.use_gpu else 'CPU'} CG, {st['cg_iters']} iterations total)")
     if history_path is not None and len(history):
         saved = history.save()
         print(f"History ({len(history)} snapshots) saved: {saved}")
