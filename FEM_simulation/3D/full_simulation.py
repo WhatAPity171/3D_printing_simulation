@@ -24,6 +24,7 @@ _T_EXTRUDE = 210.0
 _T_BED = 60.0
 _HISTORY_INTERVAL = 0.0  # s between saved snapshots (0 = every thermal step)
 _SOLVER_DEVICE = "auto"  # cpu / gpu / auto (GPU via CuPy when available)
+_MERGE_TRAVEL = False  # batch travel moves into neighboring extrusion steps
 
 
 def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = None) -> None:
@@ -31,11 +32,12 @@ def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = Non
     Load mesh geometry + material + process params from simulation_settings.txt.
     Material is written in SI (W/m·K, W/m²·K, kg/m³) and converted to mm units.
     """
-    global _T_EXTRUDE, _T_BED, _HISTORY_INTERVAL, _SOLVER_DEVICE
+    global _T_EXTRUDE, _T_BED, _HISTORY_INTERVAL, _SOLVER_DEVICE, _MERGE_TRAVEL
     path = settings_path or _SETTINGS_PATH
     # optional keys: don't keep values from a previous settings file
     _HISTORY_INTERVAL = 0.0
     _SOLVER_DEVICE = "auto"
+    _MERGE_TRAVEL = False
     npc = glob.npc
 
     with open(path, "r", encoding="utf-8") as file:
@@ -83,6 +85,8 @@ def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = Non
                 _HISTORY_INTERVAL = float(raw)
             elif key == "SOLVER_DEVICE":
                 _SOLVER_DEVICE = raw.lower()
+            elif key == "MERGE_TRAVEL":
+                _MERGE_TRAVEL = raw.lower() in ("1", "true", "yes", "on")
 
     # +1e-9: 82.6 / 0.2 == 412.99999999999994 would otherwise drop the last layer
     if grid.width_x > 0 and grid.full_width_x > 0:
@@ -120,6 +124,8 @@ def activate_from_step(model: SparseThermalModel, step: ProcessStep) -> tuple[in
     cells: list[tuple[int, int, int]] = []
     temps: list[float] = []
     for seg in step.segments:
+        if not seg.extruding:  # travel moves (merged steps) only cool
+            continue
         seg_cells = cells_along_segment(model.grid, seg)
         cells += seg_cells
         temps += [seg.T_extrude] * len(seg_cells)
@@ -147,12 +153,12 @@ def full_simulation(
     if not gct.extrusion_segments():
         raise ValueError(f"No extrusion moves in {gcode_path}")
 
-    steps = list(gct.iter_process_steps(dt_target))
+    steps = list(gct.iter_process_steps(dt_target, merge_travel=_MERGE_TRAVEL))
     n_ext = sum(1 for s in steps if s.extruding)
     n_trv = sum(1 for s in steps if not s.extruding)
     print(
         f"Process steps: {len(steps)} ({n_ext} extrusion, {n_trv} travel), "
-        f"split target {dt_target:.2f} s, "
+        f"split target {dt_target:.2f} s{' (travel merged)' if _MERGE_TRAVEL else ''}, "
         f"hotend seed {_T_EXTRUDE:.0f} C\n"
     )
     n_cells = (grid.nx - 1) * (grid.ny - 1) * (grid.nz - 1)
@@ -184,7 +190,7 @@ def full_simulation(
             f"{len(step.segments)} move(s), dt={dt:.3f} s"
         )
         if step.extruding:
-            T_used = sorted({seg.T_extrude for seg in step.segments})
+            T_used = sorted({seg.T_extrude for seg in step.segments if seg.extruding})
             print(
                 f"  elements along path: {n_touched}, "
                 f"newly activated: {len(newly)}, active total: {model.n_elems}, "

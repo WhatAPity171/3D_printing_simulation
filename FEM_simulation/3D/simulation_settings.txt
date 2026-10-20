@@ -33,6 +33,8 @@ BED_TEMPERATURE 60
 INTEGRATION_POINTS 2
 # seconds — target batch size for extrusion/travel process steps
 SIMULATION_TIME_STEP 1.0
+# 1 = travel moves join the neighboring extrusion step (about half the steps), 0 = separate travel steps
+MERGE_TRAVEL 1
 # seconds — hard stop (0 = run full G-code timeline)
 SIMULATION_TIME 1000
 # seconds between snapshots saved for visualization (0 = every step; large prints need > 0)

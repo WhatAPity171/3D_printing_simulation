@@ -328,15 +328,32 @@ class GCodeTranslation:
     def total_travel_time_s(self) -> float:
         return sum(s.duration_s for s in self.travel_segments())
 
-    def iter_process_steps(self, dt_target: float) -> Iterator[ProcessStep]:
+    def iter_process_steps(self, dt_target: float, merge_travel: bool = False) -> Iterator[ProcessStep]:
         """
         Walk moves in G-code order. Yields extrusion and travel steps for thermal solves.
 
         Extrusion runs are split when accumulated print time >= dt_target. Travel runs
         split the same way; a switch extrusion<->travel flushes the pending partial batch.
+
+        merge_travel=True: moves are batched by time only, so short travels join the
+        neighboring extrusion in one step (far fewer, longer steps). A step is
+        "extrusion" if it contains any extruding move; only those deposit material.
         """
         if dt_target <= 0.0:
             raise ValueError("dt_target must be positive")
+
+        if merge_travel:
+            buf: list[ToolpathSegment] = []
+            t = 0.0
+            for seg in self.segments:
+                buf.append(seg)
+                t += seg.duration_s
+                if t >= dt_target:
+                    yield ProcessStep(any(s.extruding for s in buf), buf, t)
+                    buf, t = [], 0.0
+            if buf:
+                yield ProcessStep(any(s.extruding for s in buf), buf, t)
+            return
 
         ext_buf: list[ToolpathSegment] = []
         ext_t = 0.0
