@@ -365,27 +365,59 @@ Oszacowanie czasu obliczeń całego wydruku na GPU: ok. 4–5 h (szacunek).
 
 ## 8. Etap 6: macierze na GPU między krokami, prawa strona na GPU
 
-> **[MIEJSCE NA UZUPEŁNIENIE]** Prace nad tym etapem są w toku. Opis problemu, wprowadzonych zmian, weryfikacji, wyniki pomiarów oraz wnioski zostaną uzupełnione po ich zakończeniu.
+> Etap ten stanowi kolejny krok prac. W chwili sporządzania dokumentu zmiany nie zostały jeszcze włączone do głównej gałęzi repozytorium (`main`), dlatego nie podano identyfikatora commitu.
 
 ### 8.1. Problem
 
-*Do uzupełnienia.* (Punkt wyjścia: po etapie 4 w każdym kroku przesyłane są na GPU pełne macierze $\mathbf{H}_{ff}$, $\mathbf{C}_{ff}$, a prawa strona układu obliczana jest na CPU; dla 4,77 mln węzłów krok GPU wraz z przesłaniem i prawą stroną trwa 1154 ms.)
+Po etapie 4 w każdym kroku na GPU przesyłane były pełne macierze $\mathbf{H}_{ff}$ i $\mathbf{C}_{ff}$, a prawa strona układu obliczana była na CPU. Dla dużych modeli części wykonywane na CPU oraz przesyłanie danych stanowiły znaczącą część kosztu kroku: dla 4,77 mln węzłów agregacja trwała 726 ms, a krok GPU wraz z przesłaniem macierzy i prawą stroną 1154 ms (punkt 6.4). Ponieważ elementy są wyłącznie dodawane, zmiana macierzy w jednym kroku jest niewielka w porównaniu z ich rozmiarem, więc ponowne przesyłanie całych macierzy jest nadmiarowe.
 
 ### 8.2. Wprowadzone zmiany
 
-*Do uzupełnienia.*
+Zmiany dotyczą pliku `sparse_thermal.py`:
+
+1. **Jednorazowe przesłanie macierzy.** Gdy liczba niewiadomych po raz pierwszy przekroczy 100 000, macierze $\mathbf{H}_{ff}$ i $\mathbf{C}_{ff}$ są przesyłane na GPU jednorazowo, a ich kopie w pamięci operacyjnej są usuwane.
+2. **Przyrostowa aktualizacja na GPU.** W kolejnych krokach na kartę przesyłane są jedynie przyrosty macierzy z danego kroku (wkład nowych elementów oraz ścian odsłoniętych i przykrytych), które są dodawane do macierzy już na GPU.
+3. **Prawa strona na GPU.** Iloczyn $\frac{1}{\Delta t}\mathbf{C}_{ff}\mathbf{T}_{0,f}$ obliczany jest na GPU. Na CPU pozostaje jedynie niewielki człon związany ze sprzężeniem ze stołem:
+   $$
+   \mathbf{P}_f - \mathbf{H}_{fd}\,\mathbf{T}_{\text{bed}} + \frac{1}{\Delta t}\,\mathbf{C}_{fd}\left(\mathbf{T}_{0,d} - \mathbf{T}_{\text{bed}}\right).
+   $$
+4. **Warunkowe tworzenie macierzy układu.** Macierz $\mathbf{A} = \mathbf{H}_{ff} + \mathbf{C}_{ff}/\Delta t$ tworzona jest na GPU tylko wtedy, gdy wolna pamięć karty przekracza 2,5-krotność rozmiaru macierzy $\mathbf{C}_{ff}$. W przeciwnym przypadku CG stosuje $\mathbf{H}_{ff}$ i $\mathbf{C}_{ff}$ osobno (dwa mnożenia rzadkiej macierzy przez wektor na iterację), co zmniejsza zapotrzebowanie na pamięć kosztem większej liczby operacji.
+5. **Zwalnianie puli pamięci.** Pula pamięci CuPy jest opróżniana po każdym kroku, analogicznie do etapu 4.
 
 ### 8.3. Weryfikacja poprawności
 
-*Do uzupełnienia.*
+Wyniki porównano z wersją z etapu 5 dla pierwszych 1000 s przypadku głównego (445 617 węzłów w $t$ = 1000 s): maks. $\lvert\Delta T\rvert$ = 2,3 · 10⁻¹³ K. Liczba iteracji CG w tym przedziale wyniosła 15 201 wobec 15 204 w wersji poprzedniej. Wyniki obu wersji są więc zgodne z dokładnością do błędów zaokrągleń.
 
 ### 8.4. Pomiary
 
-*Do uzupełnienia.*
+Pierwsze 1000 s przypadku głównego (GPU, `MERGE_TRAVEL 1`):
+
+| Wielkość | Etap 5 | Etap 6 |
+|---|---|---|
+| Czas całkowity | 73,6 s | 62,9 s (−15%) |
+| Czas rozwiązywania układów | 46,4 s | 40,2 s |
+| Czas agregacji | 18,6 s | 15,4 s |
+| Łączna liczba iteracji CG | 15 204 | 15 201 |
+| Pamięć kopii $\mathbf{H}$ + $\mathbf{C}$ na GPU | – | 160 MB |
+
+Koszt kroku dla dużych rozmiarów modelu (kroki bez łączenia ruchów jałowych, $\Delta t$ = 1 s, jak w punkcie 6.4; średnia z 10 kroków po jednorazowym przesłaniu macierzy):
+
+| Wielkość | 1,91 mln węzłów: etap 4 | 1,91 mln węzłów: etap 6 | 4,80 mln węzłów: etap 4 | 4,80 mln węzłów: etap 6 |
+|---|---|---|---|---|
+| Agregacja | 321 ms | 120 ms | 726 ms | 214 ms |
+| Krok GPU (z prawą stroną) | 670 ms | 454 ms | 1154 ms | 704 ms |
+| Łącznie | ok. 0,99 s | ok. 0,58 s (−42%) | ok. 1,89 s | ok. 0,92 s (−51%) |
+| Iteracje CG | – | 57 | – | 32 |
+| Pamięć $\mathbf{H}$ + $\mathbf{C}$ na GPU | – | 853 MB | – | 2377 MB |
+| Zajęta pamięć karty | – | 2,22 GB | – | 3,97 GB |
+
+Wartości dla etapu 4 pochodzą z punktu 6.4, gdzie podano je dla 1,9 mln i 4,77 mln węzłów. Zajętość pamięci karty odczytano funkcją `cudaMemGetInfo` dla całego urządzenia, obejmuje więc również kontekst CUDA i pamięć wykorzystywaną przez pulpit systemu.
+
+Oszacowanie czasu obliczeń całego wydruku na GPU: ok. 2–2,5 h (szacunek), wobec ok. 4–5 h po etapie 5 (szacunek). Oszacowanie przyjmuje liniową zależność kosztu kroku od liczby węzłów $a + b\,n$, dopasowaną do dwóch powyższych punktów pomiarowych, oraz średnią liczbę ok. 3,9 mln węzłów w 9606 krokach. Nie zostało ono zweryfikowane obliczeniem pełnego wydruku.
 
 ### 8.5. Wnioski i ograniczenia
 
-*Do uzupełnienia.*
+Utrzymywanie macierzy na GPU między krokami i przesyłanie jedynie przyrostów usuwa koszt ponownego przesyłania pełnych macierzy, a obliczanie prawej strony na GPU ogranicza pracę wykonywaną na CPU. Zysk rośnie wraz z rozmiarem modelu (−42% dla 1,91 mln i −51% dla 4,80 mln węzłów), ponieważ koszt przesyłania pełnych macierzy jest proporcjonalny do ich rozmiaru, a przyrosty w jednym kroku mają rozmiar w przybliżeniu stały. Ograniczeniem jest pamięć karty: macierze dla całego wydruku muszą mieścić się w 8 GB pamięci GPU, a gdy brakuje miejsca na macierz $\mathbf{A}$, CG wykonuje dwa mnożenia macierz–wektor na iterację. Czas obliczeń całego wydruku podano jako szacunek; nie został on zmierzony.
 
 ---
 
@@ -393,7 +425,8 @@ Oszacowanie czasu obliczeń całego wydruku na GPU: ok. 4–5 h (szacunek).
 
 1. **Przeregulowanie temperatury przy spójnej macierzy pojemności.** Stosowana spójna (*consistent*) macierz pojemności $\mathbf{C}$ powoduje w pierwszych 150 s wydruku lokalne przekroczenie temperatury do 257,5 °C, tj. powyżej temperatury dyszy (230 °C). Jest to znana cecha spójnej macierzy pojemności przy skokowych zmianach temperatury, prowadząca do naruszenia zasady maksimum. Zastosowanie macierzy skupionej (*lumped*, diagonalnej) ogranicza maksimum do 206,1 °C. Zmiana ta nie została jeszcze wprowadzona do solvera.
 2. **Element niepodparty z linii czyszczącej.** Linia czyszcząca dyszy (*purge*) drukarki Prusa Core One na wysokości $Z$ = 1,0 mm tworzy pojedynczy element bez połączenia z resztą wydruku i ze stołem, który stygnie do temperatury otoczenia (20 °C). Nie wpływa on na pozostałą część rozwiązania, ale zaburza skalę barw i statystyki minimalnej temperatury.
-3. **Części wykonywane na CPU.** Po przeniesieniu rozwiązania układu na GPU wąskim gardłem stają się agregacja macierzy, obliczanie prawej strony i przesyłanie danych na kartę (punkt 6.4). Zagadnieniu temu poświęcony jest etap 6.
+3. **Części wykonywane na CPU.** Po przeniesieniu rozwiązania układu na GPU wąskim gardłem stały się agregacja macierzy, obliczanie prawej strony i przesyłanie danych na kartę (punkt 6.4). Etap 6 ograniczył te koszty (punkt 8.4), jednak agregacja przyrostów macierzy nadal wykonywana jest na CPU.
+4. **Czas obliczeń całego wydruku.** Czasy obliczeń całego wydruku podane w etapach 4–6 są szacunkami; pełny wydruk nie został jeszcze zasymulowany w żadnym z wariantów.
 
 ---
 
@@ -407,4 +440,4 @@ Oszacowanie czasu obliczeń całego wydruku na GPU: ok. 4–5 h (szacunek).
 | 3 | `e82b9be` | Pamięć dla całego wydruku ok. 13–15 GB + 17 GB historii (szacunek) | Układ zredukowany, `LinearOperator`, tablice `int32`, wektoryzacja, historia strumieniowana na dysk | 6 · 10⁻¹⁴ K bezpośredni; 1,3 · 10⁻⁹ K CG | 141 s, 0,58 GB; cały wydruk 6–7 GB RAM (szacunek) |
 | 4 | `fd80212` | Koszt CG na CPU dla dużych układów | CG na GPU (CuPy) powyżej 100 tys. niewiadomych, zwalnianie puli pamięci po każdym kroku | 3,3 · 10⁻¹³ K GPU vs CPU | 139,8 s → 80,7 s; krok 1,79 mln niewiadomych 3,16 s → 0,32 s; cały wydruk 30–40 h → 7–9 h (szacunek) |
 | 5 | `2d12394` | 5495 kroków ruchów jałowych | Łączenie ruchów jałowych z sąsiednimi krokami | Zmiana modelu: średnio 0,21 K, 99. percentyl 5,8 K, maks. 46,6 K w $t$ = 1000 s | 752 → 686 kroków, 83,7 s → 73,6 s; cały wydruk 17 880 → 9 606 kroków; ok. 4–5 h (szacunek) |
-| 6 | – | *Do uzupełnienia* | Macierze na GPU między krokami, prawa strona na GPU | *Do uzupełnienia* | *Do uzupełnienia* |
+| 6 | – (poza `main`) | Pełne przesyłanie macierzy w każdym kroku, prawa strona i agregacja na CPU | Macierze na GPU między krokami, przesyłanie przyrostów, prawa strona na GPU, warunkowe tworzenie $\mathbf{A}$ | 2,3 · 10⁻¹³ K vs etap 5 | 73,6 s → 62,9 s; krok 4,80 mln węzłów ok. 1,89 s → 0,92 s; cały wydruk ok. 2–2,5 h (szacunek) |
