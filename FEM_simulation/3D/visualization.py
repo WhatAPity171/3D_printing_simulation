@@ -37,6 +37,25 @@ _FACE_NODES = np.array(FACE_NODES)
 _TOP_FACE = 2
 _MAX_QUADS = 150_000  # total sub-quads drawn in the 3D view
 _MAX_EDGES = 5_000    # draw element outlines only below this many faces
+# direction the 3D faces are lit from (data axes): mostly from above, a bit from the front-left
+_LIGHT = np.array([-0.35, -0.55, 0.76]) / np.linalg.norm([-0.35, -0.55, 0.76])
+
+
+def temperature_colormap(name: str = "turbo") -> colors.Colormap:
+    """Colormap for temperatures; for "turbo" the near-black low end is cut off so cold material stays visible."""
+    if name == "turbo":
+        return colors.ListedColormap(plt.get_cmap("turbo")(np.linspace(0.08, 1.0, 256)), name="turbo_light")
+    return plt.get_cmap(name)
+
+
+def _shade(rgba: np.ndarray, quads: np.ndarray) -> np.ndarray:
+    """Darken faces by orientation (Lambert-like) so equally hot top and side faces stay distinguishable."""
+    n = np.cross(quads[:, 2] - quads[:, 0], quads[:, 3] - quads[:, 1])
+    n /= np.linalg.norm(n, axis=1, keepdims=True) + 1e-30
+    light = 0.55 + 0.45 * np.abs(n @ _LIGHT)
+    out = rgba.copy()
+    out[:, :3] *= light[:, None]
+    return out
 
 
 def _cell_keys(cells: np.ndarray, dims: np.ndarray) -> np.ndarray:
@@ -135,11 +154,12 @@ class TemperatureView:
         self,
         hist: SimulationHistory,
         subdiv: int = 8,
-        cmap: str = "inferno",
+        cmap: str = "turbo",
         z_scale: float | None = None,
         t_range: tuple[float, float] | None = None,
         show_edges: bool = True,
         fig: Figure | None = None,
+        gamma: float = 0.5,
     ):
         """Pass `fig` to draw into an existing Figure (e.g. embedded in a Tk window)."""
         if not hist.snapshots:
@@ -147,11 +167,14 @@ class TemperatureView:
         self.hist = hist
         self.subdiv = subdiv
         self.show_edges = show_edges
-        self.cmap = plt.get_cmap(cmap)
+        self.cmap = temperature_colormap(cmap)
 
         if t_range is None:  # same scale for every frame: min/max of material temperature over the run
             t_range = (min(s.t_min for s in hist.snapshots), max(s.t_max for s in hist.snapshots))
-        self.norm = colors.Normalize(*t_range)
+        # gamma < 1 spreads the colors over low temperatures, where most of the cooled part is
+        # (values are clipped to the range by _clip: a clipping norm breaks the colorbar ticks)
+        self.norm = (colors.Normalize(*t_range) if gamma == 1.0
+                     else colors.PowerNorm(gamma, vmin=t_range[0], vmax=t_range[1]))
 
         # printed part bounding box, padded in XY, from the bed (z = 0) up
         lo, hi = hist.nodes.min(axis=0), hist.nodes.max(axis=0)
@@ -182,6 +205,9 @@ class TemperatureView:
             f"T = {snap.t_min:.1f} … {snap.t_max:.1f} °C"
         )
 
+    def _clip(self, T: np.ndarray) -> np.ndarray:
+        return np.clip(T, self.norm.vmin, self.norm.vmax)
+
     def _draw_3d(self, snap: Snapshot, T: np.ndarray) -> None:
         ax = self.ax3d
         elev, azim = ax.elev, ax.azim
@@ -196,7 +222,7 @@ class TemperatureView:
         faces = exterior_faces(self.hist.elem_cells, snap.n_active)
         quads, temps = interpolated_face_quads(self.hist, T, faces, self.subdiv)
         if len(quads):
-            rgba = self.cmap(self.norm(temps))
+            rgba = _shade(self.cmap(self.norm(self._clip(temps))), quads)
             # edges in the face color hide anti-aliasing seams between sub-quads
             ax.add_collection3d(Poly3DCollection(quads, facecolors=rgba, edgecolors=rgba, linewidths=0.3))
         if self.show_edges and 0 < len(faces) <= _MAX_EDGES:
@@ -233,7 +259,7 @@ class TemperatureView:
             inv = inv.reshape(quads.shape)
             tris = np.concatenate([inv[:, [0, 1, 2]], inv[:, [0, 2, 3]]])
             tri = Triangulation(self.hist.nodes[used, 0], self.hist.nodes[used, 1], tris)
-            ax.tripcolor(tri, T[used], shading="gouraud", cmap=self.cmap, norm=self.norm)
+            ax.tripcolor(tri, self._clip(T[used]), shading="gouraud", cmap=self.cmap, norm=self.norm)
             if self.show_edges and len(quads) <= _MAX_EDGES:
                 ax.add_collection(PolyCollection(self.hist.nodes[quads][:, :, :2], facecolors="none",
                                                  edgecolors=(0, 0, 0, 0.2), linewidths=0.4))
@@ -320,14 +346,16 @@ def _main() -> None:
     p.add_argument("--frame", type=int, default=-1, help="frame for --png / start frame for the viewer")
     p.add_argument("--fps", type=float, default=3.0)
     p.add_argument("--subdiv", type=int, default=8, help="sub-quads per longest element edge")
-    p.add_argument("--cmap", default="inferno")
+    p.add_argument("--cmap", default="turbo", help="matplotlib colormap (default: turbo without its near-black end)")
+    p.add_argument("--gamma", type=float, default=0.5,
+                   help="color scale exponent: <1 spreads colors over low temperatures, 1 = linear")
     p.add_argument("--z-scale", type=float, default=None, help="Z exaggeration (auto by default)")
     p.add_argument("--t-range", type=float, nargs=2, metavar=("TMIN", "TMAX"),
                    help="fixed color scale in °C (default: min/max over the whole run)")
     args = p.parse_args()
 
     hist = SimulationHistory.load(args.history)
-    kw = dict(subdiv=args.subdiv, cmap=args.cmap, z_scale=args.z_scale, t_range=args.t_range)
+    kw = dict(subdiv=args.subdiv, cmap=args.cmap, z_scale=args.z_scale, t_range=args.t_range, gamma=args.gamma)
     if args.png:
         print(f"Saved: {save_snapshot(hist, args.png, frame=args.frame, **kw)}")
     if args.gif:
