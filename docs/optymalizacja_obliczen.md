@@ -1,0 +1,410 @@
+# Optymalizacja obliczeń w symulacji cieplnej MES procesu druku 3D
+
+Niniejszy dokument opisuje kolejne etapy optymalizacji solvera cieplnego metody elementów skończonych (MES), modelującego nagrzewanie i stygnięcie materiału nakładanego warstwa po warstwie w procesie druku FDM. Dla każdego etapu przedstawiono zidentyfikowany problem, wprowadzone zmiany wraz z uzasadnieniem, sposób weryfikacji poprawności, wyniki pomiarów oraz wnioski i ograniczenia. Na końcu zamieszczono zbiorcze zestawienie wszystkich etapów.
+
+Wszystkie wartości oznaczone jako **szacunek** są oszacowaniami ekstrapolowanymi z pomiarów częściowych i nie stanowią wyników pomiaru. Pozostałe wartości liczbowe są wynikami pomiarów wykonanych na opisanym niżej stanowisku.
+
+---
+
+## 1. Model obliczeniowy i warunki testowe
+
+### 1.1. Sformułowanie zagadnienia
+
+Ośrodek dyskretyzowany jest strukturalną siatką elementów sześciościennych ośmiowęzłowych (HEX8). Elementy są aktywowane w kolejności wynikającej ze ścieżki narzędzia odczytanej z pliku G-code; nowo aktywowany element otrzymuje temperaturę ekstruzji. Całkowanie w czasie realizowane jest niejawnym schematem Eulera. W każdym kroku czasowym rozwiązywany jest układ
+
+$$
+\left(\mathbf{H} + \frac{\mathbf{C}}{\Delta t}\right)\mathbf{T} = \frac{\mathbf{C}}{\Delta t}\,\mathbf{T}_0 + \mathbf{P},
+$$
+
+gdzie $\mathbf{H}$ jest globalną macierzą przewodzenia uzupełnioną o człon konwekcyjny, $\mathbf{C}$ – macierzą pojemności cieplnej, $\mathbf{P}$ – wektorem obciążeń od konwekcji do otoczenia, $\mathbf{T}_0$ – polem temperatury z poprzedniego kroku, a $\Delta t$ – długością kroku czasowego. Na węzłach leżących na stole (płaszczyzna $z = 0$) narzucony jest warunek Dirichleta
+
+$$
+T = T_{\text{bed}} .
+$$
+
+Konwekcja działa na ścianach elementów, które nie mają aktywnego sąsiada (z wyjątkiem dolnych ścian stykających się ze stołem).
+
+### 1.2. Stanowisko obliczeniowe
+
+| Parametr | Wartość |
+|---|---|
+| Procesor | AMD Ryzen 5 5600 (6 rdzeni) |
+| Pamięć RAM | 15,9 GB |
+| Karta graficzna | NVIDIA RTX 2060 SUPER, 8 GB |
+| System operacyjny | Windows 10 |
+| Oprogramowanie | Python 3.13, NumPy, SciPy 1.18, CuPy 14.2 (CUDA 12.9 z pakietów pip) |
+
+### 1.3. Przypadki testowe
+
+**Przypadek główny** – plik G-code `65x5base_0.4n_0.2mm_PLA_COREONEINDX_4h18m.gcode` wygenerowany programem PrusaSlicer:
+
+| Parametr | Wartość |
+|---|---|
+| Materiał | PLA |
+| Średnica dyszy | 0,4 mm |
+| Wysokość warstwy | 0,2 mm |
+| Szerokość ekstruzji | 0,45 mm |
+| Temperatura ekstruzji | 225 °C (pierwsza warstwa 230 °C) |
+| Temperatura stołu | 60 °C |
+| Wymiary elementu | 0,45 × 0,45 × 0,2 mm |
+| Wymiary obszaru obliczeniowego | 196,2 × 193,5 × 82,6 mm |
+| Liczba warstw | 413 |
+| Czas wydruku (oś czasu symulacji) | 12 049 s |
+| Liczba aktywnych elementów na końcu wydruku | 4 912 716 |
+| Liczba aktywnych węzłów na końcu wydruku | 7 458 578 |
+
+Większość pomiarów porównawczych wykonano dla pierwszych 1000 s wydruku (parametr `SIMULATION_TIME 1000`), co pozwala na powtarzalne porównywanie wariantów w akceptowalnym czasie.
+
+**Przypadek pomocniczy** – plik `test_square_prusa.gcode`, obszar 40 × 40 × 0,8 mm, elementy 5 × 5 × 0,2 mm. Ze względu na mały rozmiar służy on do porównań z pierwotnym solverem gęstym.
+
+---
+
+## 2. Etap 0: pierwotny solver gęsty (stan wyjściowy)
+
+### 2.1. Opis rozwiązania
+
+W wersji wyjściowej globalne macierze $\mathbf{H}$ i $\mathbf{C}$ były alokowane jako gęste tablice `np.zeros((nNode, nNode))` obejmujące wszystkie węzły siatki całego obszaru roboczego drukarki, niezależnie od tego, czy dany węzeł należał już do wydrukowanego materiału. Agregacja macierzy elementowych odbywała się w pętlach języka Python iterujących po elementach, a układ równań rozwiązywano gęstym solverem `np.linalg.solve`.
+
+### 2.2. Problem
+
+Złożoność pamięciowa gęstej macierzy wynosi $O(n^2)$, a złożoność obliczeniowa rozwiązania gęstego $O(n^3)$, gdzie $n$ jest liczbą węzłów. Dla siatki przypadku głównego:
+
+| Wielkość | Wartość |
+|---|---|
+| Liczba węzłów siatki (437 × 431 × 414) | 77 975 658 |
+| Pamięć gęstej macierzy $\mathbf{H}$ dla całej siatki | ok. 48,6 PB (szacunek) |
+| Pamięć gęstej macierzy dla jednej warstwy | ok. 1,1 TB (szacunek) |
+
+Wartości te przekraczają dostępną pamięć operacyjną (15,9 GB) o wiele rzędów wielkości, zatem rozwiązanie gęste jest dla przypadku głównego niewykonalne. Mogło być stosowane wyłącznie dla małego przypadku pomocniczego.
+
+### 2.3. Poprawka towarzysząca
+
+Podczas analizy wykryto błąd w wyznaczaniu liczby węzłów wzdłuż osi: iloraz $82{,}6 / 0{,}2$ w arytmetyce zmiennoprzecinkowej daje $412{,}999\ldots$, a obcięcie do liczby całkowitej powodowało utratę ostatniej warstwy. Wprowadzono tolerancję $+10^{-9}$ przed zaokrągleniem w dół.
+
+### 2.4. Wnioski
+
+Solver gęsty stanowi poprawny punkt odniesienia dla małych zadań i został wykorzystany jako rozwiązanie referencyjne przy walidacji etapu 1. Do symulacji rzeczywistego wydruku konieczna była zmiana reprezentacji macierzy oraz ograniczenie układu do aktywnej (wydrukowanej) części obszaru.
+
+---
+
+## 3. Etap 1: solver rzadki z przyrostową agregacją (commit `c50be5b`)
+
+### 3.1. Problem
+
+Jak wykazano w etapie 0, rozmiar gęstego układu dla przypadku głównego jest o wiele rzędów wielkości większy od dostępnej pamięci. Jednocześnie w każdej chwili symulacji aktywna jest jedynie część elementów (tych, które zostały już wydrukowane), a macierze MES są z natury rzadkie – każdy węzeł siatki HEX8 sprzężony jest z co najwyżej 27 węzłami.
+
+### 3.2. Wprowadzone zmiany
+
+1. **Leniwe tworzenie elementów i węzłów.** Klasa `SparseThermalModel` (plik `sparse_thermal.py`) tworzy elementy i węzły dopiero w chwili aktywacji komórki siatki przez ścieżkę narzędzia. Numeracja odpowiada kolejności aktywacji, dzięki czemu zapotrzebowanie na pamięć zależy od ilości wydrukowanego materiału, a nie od objętości komory roboczej.
+2. **Jednokrotne obliczenie macierzy elementowych.** Wszystkie elementy są identycznymi prostopadłościanami, więc macierze elementowe przewodzenia $\mathbf{H}_e$, pojemności $\mathbf{C}_e$ oraz macierze i wektory konwekcji dla sześciu ścian obliczane są jednokrotnie (funkcja `box_element_matrices`).
+3. **Przyrostowa aktualizacja macierzy globalnych.** Ponieważ elementy są wyłącznie dodawane, globalne rzadkie macierze $\mathbf{H}$, $\mathbf{C}$ i wektor $\mathbf{P}$ nie są składane od nowa. W każdym kroku dodawany jest wkład nowych elementów, wkład konwekcyjny ich odsłoniętych ścian, a odejmowany jest wkład konwekcyjny tych ścian starszych elementów, które zostały przykryte nowym materiałem.
+4. **Eliminacja stopni swobody stołu.** Węzły stołu (warunek Dirichleta) są usuwane z układu równań. Po podziale węzłów na swobodne (indeks $f$) i zadane (indeks $d$) rozwiązywany jest układ zredukowany
+   $$
+   \left(\mathbf{H}_{ff} + \frac{\mathbf{C}_{ff}}{\Delta t}\right)\mathbf{T}_f
+   = \frac{\mathbf{C}_{ff}}{\Delta t}\mathbf{T}_{0,f} + \mathbf{P}_f
+   - \mathbf{H}_{fd}\,\mathbf{T}_{\text{bed}}
+   - \frac{\mathbf{C}_{fd}}{\Delta t}\left(\mathbf{T}_{\text{bed}} - \mathbf{T}_{0,d}\right),
+   $$
+   a na węzłach stołu przyjmuje się $\mathbf{T}_d = \mathbf{T}_{\text{bed}}$.
+5. **Dobór solvera do rozmiaru układu.** Do 20 000 niewiadomych stosowany jest bezpośredni solver rzadki (`scipy.sparse.linalg.spsolve`). Powyżej tego progu stosowana jest metoda gradientów sprzężonych (CG) z preconditionerem Jacobiego (diagonalnym), z tolerancją względną $10^{-10}$. Jako przybliżenie początkowe CG przyjmowane jest pole temperatury z poprzedniego kroku (*warm start*), co jest naturalne przy niewielkich zmianach pola między kolejnymi krokami. Macierz układu jest symetryczna i dodatnio określona, co uzasadnia wybór metody CG.
+6. **Korekta warunku konwekcji.** Pierwotna reguła traktowała ścianę jako konwekcyjną, gdy wszystkie cztery jej węzły należały do brzegu. W ściankach o szerokości jednego elementu reguła ta obejmowała również ściany wewnętrzne, co prowadziło do zawyżonego chłodzenia. Nowa reguła uznaje za konwekcyjne te ściany, które nie mają aktywnego sąsiada.
+
+Dodatkowo wprowadzono parametr `HISTORY_INTERVAL` (odstęp czasowy między zapisywanymi stanami do wizualizacji), zapis historii ograniczony do aktywnych węzłów i elementów oraz wektoryzowane wyszukiwanie ścian w module wizualizacji.
+
+### 3.3. Weryfikacja poprawności
+
+| Porównanie | Przypadek | Maks. $\lvert\Delta T\rvert$ |
+|---|---|---|
+| Solver rzadki (bezpośredni) vs solver gęsty, ta sama reguła konwekcji | `test_square_prusa` | 1,7 · 10⁻¹³ K |
+| CG vs solver bezpośredni | – | 7 · 10⁻⁸ K |
+
+Różnice na poziomie błędu zaokrągleń arytmetyki zmiennoprzecinkowej potwierdzają równoważność obu implementacji. Różnica dla CG wynika z przyjętej tolerancji iteracji.
+
+Zmiana reguły konwekcji jest zmianą modelu, a nie wyłącznie implementacji, i zmieniła wyniki przypadku pomocniczego:
+
+| Reguła konwekcji | Zakres temperatur końcowych (`test_square_prusa`) |
+|---|---|
+| Stara (4 węzły ściany na brzegu) | 48,2–63,7 °C |
+| Nowa (ściana bez aktywnego sąsiada) | 52,6–71,4 °C |
+
+Lokalne różnice sięgały 11 K.
+
+### 3.4. Pomiary
+
+Pierwsze 1000 s przypadku głównego (przed dodaniem obsługi łuków G2/G3):
+
+| Wielkość | Wartość |
+|---|---|
+| Liczba aktywnych elementów | 319 916 |
+| Liczba aktywnych węzłów | 443 060 |
+| Czas obliczeń (wall time) | 155 s |
+| Szczytowe zużycie pamięci (peak working set) | 0,95 GB |
+| Pamięć macierzy $\mathbf{H}$ + $\mathbf{C}$ | 237 MB |
+| Czas jednego kroku pod koniec przedziału | ok. 0,3 s |
+
+### 3.5. Wnioski i ograniczenia
+
+Przejście na reprezentację rzadką i ograniczenie układu do aktywnej części siatki uczyniło symulację przypadku głównego wykonalną. Ograniczenia tego etapu: przechowywane były pełne macierze $\mathbf{H}$, $\mathbf{C}$ wraz z wierszami węzłów stołu, mapowania komórka → element i węzeł siatki → węzeł realizowano słownikami języka Python, a historia temperatur była przechowywana w pamięci operacyjnej. Zagadnienia te podjęto w etapie 3.
+
+---
+
+## 4. Etap 2: obsługa łuków G2/G3 (commit `a056a8a`, scalony jako `81fe5f8`)
+
+### 4.1. Problem
+
+Parser G-code ignorował polecenia ruchu po łuku G2/G3, które PrusaSlicer generuje m.in. przy zaokrąglonych konturach. Ruchy te nie były uwzględniane ani w aktywacji materiału, ani w osi czasu procesu, co prowadziło do niekompletnej geometrii wydruku. Etap ten nie jest optymalizacją wydajności, lecz korektą danych wejściowych, która zwiększa liczbę ruchów do przetworzenia; został ujęty, ponieważ zmienia obciążenie obliczeniowe kolejnych etapów.
+
+### 4.2. Wprowadzone zmiany
+
+Łuki (w postaci I/J lub R, w płaszczyźnie XY) są dzielone na odcinki liniowe z tolerancją cięciwy 0,05 mm i maksymalną długością odcinka 1 mm. Wartości E oraz Z są rozkładane wzdłuż łuku. Uwzględniane są tryby G90/G91 oraz M82/M83, a łuk o punkcie końcowym równym początkowemu interpretowany jest jako pełny okrąg.
+
+### 4.3. Weryfikacja poprawności
+
+Dodano testy jednostkowe (`test_g_code_arcs.py`) obejmujące ćwiartki okręgu w obu kierunkach, pełny okrąg, ruch helikalny w trybie względnym oraz postać z promieniem R. Dla przypadku pomocniczego (niezawierającego łuków) wyniki oraz zapisana historia pozostały identyczne.
+
+### 4.4. Pomiary
+
+| Wielkość | Przed | Po |
+|---|---|---|
+| Liczba ruchów w G-code przypadku głównego | 173 339 | 495 292 |
+| Aktywne elementy po 1000 s | 319 916 | 320 990 |
+| Aktywne węzły po 1000 s | 443 060 | 445 891 |
+| Czas obliczeń pierwszych 1000 s | 155 s | 154 s |
+
+### 4.5. Wnioski i ograniczenia
+
+Trzykrotny wzrost liczby ruchów nie wpłynął zauważalnie na czas obliczeń, ponieważ dominuje koszt rozwiązania układu równań, a nie przetwarzania ścieżki. Długość odcinka aproksymującego łuk (do 1 mm) jest większa od szerokości elementu (0,45 mm), więc dokładność aproksymacji łuku jest wystarczająca względem rozdzielczości siatki.
+
+---
+
+## 5. Etap 3: redukcja zużycia pamięci (commit `e82b9be`)
+
+### 5.1. Problem
+
+Ekstrapolacja zużycia pamięci z etapu 1 na cały wydruk wskazywała na zapotrzebowanie przekraczające dostępne 15,9 GB:
+
+| Składnik | Zapotrzebowanie dla całego wydruku |
+|---|---|
+| Model (macierze, mapowania, tablice pomocnicze) | ok. 13–15 GB (szacunek) |
+| Historia temperatur w pamięci przy `HISTORY_INTERVAL` 10 s | ok. 17 GB (szacunek) |
+
+### 5.2. Wprowadzone zmiany
+
+1. **Przechowywanie wyłącznie układu zredukowanego.** Zamiast pełnych macierzy $\mathbf{H}$, $\mathbf{C}$ przechowywane są jedynie bloki $\mathbf{H}_{ff}$, $\mathbf{C}_{ff}$ (węzły swobodne × węzły swobodne) oraz bloki sprzężenia ze stołem $\mathbf{H}_{fd}$, $\mathbf{C}_{fd}$. Wiersze odpowiadające węzłom stołu nie są potrzebne do rozwiązania, ponieważ temperatura na nich jest zadana.
+2. **Operator liniowy zamiast macierzy układu.** W metodzie CG iloczyn macierzy układu przez wektor realizowany jest jako
+   $$
+   \mathbf{A}\mathbf{v} = \mathbf{H}_{ff}\mathbf{v} + \frac{1}{\Delta t}\,\mathbf{C}_{ff}\mathbf{v}
+   $$
+   za pomocą `scipy.sparse.linalg.LinearOperator`. Nie jest więc tworzona ani macierz $\mathbf{A} = \mathbf{H} + \mathbf{C}/\Delta t$, ani jej podmacierz $\mathbf{A}_{ff}$, co eliminuje dwie dodatkowe kopie macierzy o rozmiarze porównywalnym z $\mathbf{H}_{ff}$.
+3. **Tablice indeksowe zamiast słowników.** Odwzorowania komórka siatki → element oraz węzeł siatki → węzeł aktywny zrealizowano jako tablice `int32` obejmujące całą siatkę, alokowane funkcją `np.zeros`. System operacyjny przydziela fizyczne strony pamięci dopiero przy pierwszym zapisie, więc faktyczne zużycie pamięci jest proporcjonalne do zapisanej (aktywnej) części siatki, a narzut na wpis jest znacznie mniejszy niż w słowniku języka Python.
+4. **Wektoryzacja aktywacji i agregacji ścian.** Aktywacja komórek, tworzenie węzłów oraz wyznaczanie ścian odsłoniętych i przykrytych realizowane są operacjami tablicowymi NumPy na wszystkich nowych elementach kroku jednocześnie, zamiast pętli po elementach.
+5. **Strumieniowy zapis historii (format v3).** Temperatury węzłowe kolejnych zapisywanych stanów są dopisywane w trakcie obliczeń do pliku binarnego `float32` (`<nazwa>.T.f32`) obok pliku `.npz` i odczytywane z dysku dla pojedynczej klatki wizualizacji. Dla każdego stanu przechowywane są wartości minimalna i maksymalna na potrzeby skali barw.
+
+### 5.3. Weryfikacja poprawności
+
+| Porównanie z wersją z etapu 1 | Maks. $\lvert\Delta T\rvert$ |
+|---|---|
+| Solver bezpośredni | 6 · 10⁻¹⁴ K |
+| CG | 1,3 · 10⁻⁹ K |
+
+### 5.4. Pomiary
+
+Pierwsze 1000 s przypadku głównego:
+
+| Wielkość | Przed (etap 2) | Po (etap 3) |
+|---|---|---|
+| Szczytowe zużycie pamięci (peak working set) | 0,95 GB | 0,58 GB |
+| Czas obliczeń | 154 s | 141 s |
+
+Oszacowania dla całego wydruku po zmianach:
+
+| Wielkość | Wartość |
+|---|---|
+| Pamięć RAM | 6–7 GB (szacunek) |
+| Historia na dysku, `HISTORY_INTERVAL` 10 s | ok. 19 GB (szacunek) |
+| Historia na dysku, `HISTORY_INTERVAL` 120 s | ok. 1,6 GB (szacunek) |
+
+### 5.5. Analiza liczby kroków czasowych
+
+W ramach tego etapu przeanalizowano zależność liczby kroków cieplnych dla całego wydruku od zadanej długości kroku `SIMULATION_TIME_STEP`:
+
+| `SIMULATION_TIME_STEP` | Liczba kroków cieplnych |
+|---|---|
+| 0,5 s | 24 947 |
+| 1 s | 17 880 |
+| 2 s | 14 461 |
+| 5 s | 11 981 |
+| 10 s | 11 289 |
+| 30 s | 11 074 |
+
+Liczba kroków nie maleje proporcjonalnie do wzrostu $\Delta t$ i dąży do wartości ok. 11 000. Przyczyną jest 5495 kroków odpowiadających ruchom jałowym (*travel*): każda zmiana rodzaju ruchu ekstruzja ↔ ruch jałowy wymuszała zamknięcie bieżącego kroku, niezależnie od zadanej długości kroku. Obserwacja ta stała się podstawą etapu 5.
+
+### 5.6. Wnioski i ograniczenia
+
+Oszacowane zapotrzebowanie na pamięć dla całego wydruku zmieściło się w pamięci dostępnej na stanowisku, a historia została przeniesiona na dysk. Przy okazji czas obliczeń zmniejszył się o 13 s dzięki wektoryzacji. Czas obliczeń całego wydruku pozostał jednak bardzo długi, a dominującym składnikiem był czas rozwiązania układu metodą CG na procesorze.
+
+---
+
+## 6. Etap 4: metoda gradientów sprzężonych na GPU (commit `fd80212`)
+
+### 6.1. Problem
+
+Koszt jednego kroku metodą CG na procesorze rośnie wraz z liczbą niewiadomych i dla rozmiarów występujących w drugiej połowie wydruku sięga kilku sekund (tabela 6.4). Metoda CG składa się głównie z mnożeń rzadkiej macierzy przez wektor i operacji wektorowych, które dobrze się zrównoleglają i są ograniczone przepustowością pamięci, co czyni je odpowiednimi do wykonania na procesorze graficznym.
+
+### 6.2. Przebieg prac i wprowadzone zmiany
+
+**Pierwsza wersja** utrzymywała na GPU kopie macierzy aktualizowane przyrostowo (przesyłanie jedynie zmian w danym kroku). Pierwsze uruchomienie trwało 261,7 s wobec 147,5 s na CPU przy zużyciu 9,5 GB pamięci RAM. Diagnoza wykazała dwie przyczyny:
+
+- pula pamięci biblioteki CuPy rosła w każdym kroku, ponieważ rozmiary macierzy zmieniają się co krok i zwolnione bloki nie mogły zostać ponownie wykorzystane (6,9 GB przy 126 tys. niewiadomych); w systemie Windows w trybie sterownika WDDM nadmiar pamięci karty był przenoszony do pamięci systemowej;
+- czas 261,7 s obejmował jednorazową kompilację jąder CUDA; przy wypełnionej pamięci podręcznej jąder wariant przyrostowy trwał 109,7 s, a wariant z ponownym przesyłaniem macierzy w każdym kroku 104,3 s.
+
+**Wersja docelowa:**
+
+1. W każdym kroku na GPU przesyłane są macierze $\mathbf{H}_{ff}$ i $\mathbf{C}_{ff}$, a macierz układu $\mathbf{A} = \mathbf{H}_{ff} + \mathbf{C}_{ff}/\Delta t$ tworzona jest na karcie (skalowanie $\mathbf{C}_{ff}$ wykonywane jest w miejscu, bez dodatkowej kopii).
+2. Po każdym rozwiązaniu zwalniana jest cała pula pamięci CuPy (`free_all_blocks`), co zapobiega jej narastaniu.
+3. GPU wykorzystywane jest dopiero powyżej 100 000 niewiadomych; poniżej tej wartości narzut przesyłania przewyższa zysk (tabela 6.4).
+4. Agregacja macierzy oraz obliczanie prawej strony układu pozostają na CPU.
+5. Dodano parametr `SOLVER_DEVICE` (`auto`/`cpu`/`gpu`) z automatycznym powrotem do CPU, gdy CuPy lub CUDA nie są dostępne, oraz statystyki czasu i liczby iteracji CG.
+
+### 6.3. Weryfikacja poprawności
+
+Wyniki obliczeń na GPU porównano z wynikami na CPU dla pierwszych 1000 s przypadku głównego: maks. $\lvert\Delta T\rvert$ = 3,3 · 10⁻¹³ K.
+
+### 6.4. Pomiary
+
+Czas jednego kroku w zależności od liczby niewiadomych:
+
+| Liczba niewiadomych | CPU | GPU |
+|---|---|---|
+| 43 tys. | 19 ms | 37 ms |
+| 110 tys. | 48 ms | 40 ms |
+| 327 tys. | 478 ms | 107 ms |
+| 781 tys. | 1401 ms | 180 ms |
+| 1,79 mln | 3,16 s | 0,32 s |
+
+Dla 1,79 mln niewiadomych CG wykonało 36 iteracji; pomiar GPU w tym wierszu nie obejmuje przesyłania macierzy (macierze znajdowały się już w pamięci karty).
+
+Pierwsze 1000 s przypadku głównego:
+
+| Wielkość | CPU | GPU |
+|---|---|---|
+| Czas całkowity | 139,8 s | 80,7 s |
+| Czas rozwiązywania układów | 111,6 s | 50,3 s |
+| Czas agregacji | ok. 19 s | ok. 19 s |
+| Zużycie pamięci RAM | 0,66 GB | 1,31 GB |
+
+Koszt kroku na GPU dla dużych rozmiarów modelu:
+
+| Liczba węzłów | Agregacja (CPU) | Krok GPU (z przesłaniem macierzy i prawą stroną na CPU) |
+|---|---|---|
+| 1,9 mln | 321 ms | 670 ms |
+| 4,77 mln | 726 ms | 1154 ms |
+
+Oszacowanie czasu obliczeń całego wydruku:
+
+| Wariant | Czas |
+|---|---|
+| CPU | 30–40 h (szacunek) |
+| GPU | 7–9 h (szacunek) |
+
+Wcześniejsze oszacowanie dla CPU na poziomie 15–20 h, oparte na danych z pierwszych 1000 s, okazało się zaniżone, ponieważ nie uwzględniało wzrostu kosztu kroku wraz z rozmiarem układu.
+
+### 6.5. Wnioski i ograniczenia
+
+Dla dużych układów rozwiązanie CG na GPU jest kilkukrotnie szybsze niż na CPU (dla 1,79 mln niewiadomych blisko dziesięciokrotnie). Kluczowe dla wydajności okazało się jawne zarządzanie pamięcią karty: pozostawienie tego mechanizmowi puli CuPy przy zmiennych rozmiarach macierzy prowadziło do przepełnienia pamięci karty i spowolnienia obliczeń. Ograniczeniem wersji docelowej jest przesyłanie pełnych macierzy w każdym kroku oraz wykonywanie agregacji i obliczania prawej strony na CPU; dla dużych modeli części te stanowią znaczącą część kosztu kroku (tabela powyżej).
+
+---
+
+## 7. Etap 5: łączenie ruchów jałowych z sąsiednimi krokami (commit `2d12394`)
+
+### 7.1. Problem
+
+Jak wykazano w punkcie 5.5, liczba kroków cieplnych dla całego wydruku jest ograniczona od dołu przez 5495 kroków ruchów jałowych, wynikających z zamykania kroku przy każdej zmianie rodzaju ruchu. Ruchy jałowe są zwykle krótkie, a mimo to każdy z nich wymagał osobnego rozwiązania układu równań.
+
+### 7.2. Wprowadzone zmiany
+
+Funkcja `iter_process_steps` (plik `g_code_translation.py`) otrzymała tryb `merge_travel`, w którym ruchy grupowane są wyłącznie według czasu: krok jest zamykany, gdy skumulowany czas ruchów osiągnie zadaną wartość $\Delta t$, niezależnie od ich rodzaju. Krótkie ruchy jałowe dołączają w ten sposób do sąsiedniego kroku ekstruzji. Krok zawierający co najmniej jeden ruch z ekstruzją traktowany jest jako krok ekstruzji, przy czym materiał nakładany jest wyłącznie przez ruchy z ekstruzją. Tryb włączany jest parametrem `MERGE_TRAVEL 1` w pliku ustawień. Dodano testy jednostkowe podziału na kroki z łączeniem i bez łączenia (`test_process_steps.py`).
+
+### 7.3. Weryfikacja
+
+Zmiana ta nie jest równoważna matematycznie wersji poprzedniej, ponieważ zmienia podział osi czasu na kroki. Porównano pola temperatury w chwili $t = 1000$ s dla obu wariantów:
+
+| Miara różnicy pola temperatury w $t$ = 1000 s | Wartość |
+|---|---|
+| Średnia | 0,21 K |
+| 99. percentyl | 5,8 K |
+| Maksimum | 46,6 K |
+
+Największe różnice występują w otoczeniu najnowszego materiału, gdzie temperatura zmienia się najszybciej, a przesunięcie chwili aktywacji elementu w obrębie kroku ma największy wpływ.
+
+### 7.4. Pomiary
+
+Liczba kroków cieplnych dla całego wydruku:
+
+| `SIMULATION_TIME_STEP` | Bez łączenia | Z łączeniem |
+|---|---|---|
+| 1 s | 17 880 | 9 606 |
+| 2 s | 14 461 | 5 405 |
+
+Pierwsze 1000 s przypadku głównego (GPU):
+
+| Wielkość | Bez łączenia | Z łączeniem |
+|---|---|---|
+| Liczba kroków cieplnych | 752 | 686 |
+| Czas obliczeń | 83,7 s | 73,6 s |
+
+Pierwsza warstwa zawiera niewiele ruchów jałowych, dlatego zysk w pierwszych 1000 s jest mniejszy niż wynikałoby to z redukcji liczby kroków dla całego wydruku. Czas wariantu bez łączenia (83,7 s) różni się od wyniku z etapu 4 (80,7 s) przy tej samej konfiguracji; różnica ta odzwierciedla rozrzut czasu między kolejnymi uruchomieniami.
+
+Oszacowanie czasu obliczeń całego wydruku na GPU: ok. 4–5 h (szacunek).
+
+### 7.5. Wnioski i ograniczenia
+
+Łączenie ruchów jałowych prawie dwukrotnie zmniejsza liczbę kroków cieplnych dla całego wydruku przy $\Delta t$ = 1 s, kosztem lokalnej różnicy pola temperatury w pobliżu świeżo nałożonego materiału. Średnia różnica pola jest niewielka, natomiast wartości maksymalne wskazują, że w analizach dotyczących historii temperatury pojedynczej ścieżki w chwili jej nakładania należy rozważyć wyłączenie tego trybu lub zmniejszenie $\Delta t$.
+
+---
+
+## 8. Etap 6: macierze na GPU między krokami, prawa strona na GPU
+
+> **[MIEJSCE NA UZUPEŁNIENIE]** Prace nad tym etapem są w toku. Opis problemu, wprowadzonych zmian, weryfikacji, wyniki pomiarów oraz wnioski zostaną uzupełnione po ich zakończeniu.
+
+### 8.1. Problem
+
+*Do uzupełnienia.* (Punkt wyjścia: po etapie 4 w każdym kroku przesyłane są na GPU pełne macierze $\mathbf{H}_{ff}$, $\mathbf{C}_{ff}$, a prawa strona układu obliczana jest na CPU; dla 4,77 mln węzłów krok GPU wraz z przesłaniem i prawą stroną trwa 1154 ms.)
+
+### 8.2. Wprowadzone zmiany
+
+*Do uzupełnienia.*
+
+### 8.3. Weryfikacja poprawności
+
+*Do uzupełnienia.*
+
+### 8.4. Pomiary
+
+*Do uzupełnienia.*
+
+### 8.5. Wnioski i ograniczenia
+
+*Do uzupełnienia.*
+
+---
+
+## 9. Znane ograniczenia modelu i dalsze kierunki prac
+
+1. **Przeregulowanie temperatury przy spójnej macierzy pojemności.** Stosowana spójna (*consistent*) macierz pojemności $\mathbf{C}$ powoduje w pierwszych 150 s wydruku lokalne przekroczenie temperatury do 257,5 °C, tj. powyżej temperatury dyszy (230 °C). Jest to znana cecha spójnej macierzy pojemności przy skokowych zmianach temperatury, prowadząca do naruszenia zasady maksimum. Zastosowanie macierzy skupionej (*lumped*, diagonalnej) ogranicza maksimum do 206,1 °C. Zmiana ta nie została jeszcze wprowadzona do solvera.
+2. **Element niepodparty z linii czyszczącej.** Linia czyszcząca dyszy (*purge*) drukarki Prusa Core One na wysokości $Z$ = 1,0 mm tworzy pojedynczy element bez połączenia z resztą wydruku i ze stołem, który stygnie do temperatury otoczenia (20 °C). Nie wpływa on na pozostałą część rozwiązania, ale zaburza skalę barw i statystyki minimalnej temperatury.
+3. **Części wykonywane na CPU.** Po przeniesieniu rozwiązania układu na GPU wąskim gardłem stają się agregacja macierzy, obliczanie prawej strony i przesyłanie danych na kartę (punkt 6.4). Zagadnieniu temu poświęcony jest etap 6.
+
+---
+
+## 10. Podsumowanie
+
+| Etap | Commit | Problem | Zmiana | Weryfikacja (maks. $\lvert\Delta T\rvert$) | Efekt (pierwsze 1000 s przypadku głównego, o ile nie zaznaczono inaczej) |
+|---|---|---|---|---|---|
+| 0 | – | Gęste macierze: ok. 48,6 PB dla całej siatki (szacunek) | Stan wyjściowy; poprawka utraty ostatniej warstwy | – | Niewykonalne dla przypadku głównego |
+| 1 | `c50be5b` | Rozmiar układu, macierze rzadkie z natury | Solver rzadki, leniwa aktywacja, przyrostowa agregacja, eliminacja węzłów stołu, CG z prekondycjonerem Jacobiego; korekta reguły konwekcji | 1,7 · 10⁻¹³ K vs solver gęsty; 7 · 10⁻⁸ K CG vs bezpośredni | 155 s, 0,95 GB |
+| 2 | `a056a8a` / `81fe5f8` | Pomijanie łuków G2/G3 | Podział łuków na odcinki liniowe | Testy jednostkowe; identyczny wynik dla przypadku bez łuków | 173 339 → 495 292 ruchów; 154 s |
+| 3 | `e82b9be` | Pamięć dla całego wydruku ok. 13–15 GB + 17 GB historii (szacunek) | Układ zredukowany, `LinearOperator`, tablice `int32`, wektoryzacja, historia strumieniowana na dysk | 6 · 10⁻¹⁴ K bezpośredni; 1,3 · 10⁻⁹ K CG | 141 s, 0,58 GB; cały wydruk 6–7 GB RAM (szacunek) |
+| 4 | `fd80212` | Koszt CG na CPU dla dużych układów | CG na GPU (CuPy) powyżej 100 tys. niewiadomych, zwalnianie puli pamięci po każdym kroku | 3,3 · 10⁻¹³ K GPU vs CPU | 139,8 s → 80,7 s; krok 1,79 mln niewiadomych 3,16 s → 0,32 s; cały wydruk 30–40 h → 7–9 h (szacunek) |
+| 5 | `2d12394` | 5495 kroków ruchów jałowych | Łączenie ruchów jałowych z sąsiednimi krokami | Zmiana modelu: średnio 0,21 K, 99. percentyl 5,8 K, maks. 46,6 K w $t$ = 1000 s | 752 → 686 kroków, 83,7 s → 73,6 s; cały wydruk 17 880 → 9 606 kroków; ok. 4–5 h (szacunek) |
+| 6 | – | *Do uzupełnienia* | Macierze na GPU między krokami, prawa strona na GPU | *Do uzupełnienia* | *Do uzupełnienia* |
