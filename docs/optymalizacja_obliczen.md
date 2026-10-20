@@ -1,6 +1,6 @@
 # Optymalizacja obliczeń w symulacji cieplnej MES procesu druku 3D
 
-Niniejszy dokument opisuje kolejne etapy optymalizacji solvera cieplnego metody elementów skończonych (MES), modelującego nagrzewanie i stygnięcie materiału nakładanego warstwa po warstwie w procesie druku FDM. Dla każdego etapu przedstawiono zidentyfikowany problem, wprowadzone zmiany wraz z uzasadnieniem, sposób weryfikacji poprawności, wyniki pomiarów oraz wnioski i ograniczenia. Na końcu zamieszczono zbiorcze zestawienie wszystkich etapów.
+Niniejszy dokument opisuje kolejne etapy optymalizacji solvera cieplnego metody elementów skończonych (MES), modelującego nagrzewanie i stygnięcie materiału nakładanego warstwa po warstwie w procesie druku FDM. Dla każdego etapu przedstawiono zidentyfikowany problem, wprowadzone zmiany wraz z uzasadnieniem, sposób weryfikacji poprawności, wyniki pomiarów oraz wnioski i ograniczenia. W rozdziale 10 przyjęte rozwiązania porównano z oprogramowaniem komercyjnym i literaturą. Na końcu zamieszczono zbiorcze zestawienie wszystkich etapów.
 
 Wszystkie wartości oznaczone jako **szacunek** są oszacowaniami ekstrapolowanymi z pomiarów częściowych i nie stanowią wyników pomiaru. Pozostałe wartości liczbowe są wynikami pomiarów wykonanych na opisanym niżej stanowisku.
 
@@ -430,7 +430,81 @@ Utrzymywanie macierzy na GPU między krokami i przesyłanie jedynie przyrostów 
 
 ---
 
-## 10. Podsumowanie
+## 10. Porównanie z rozwiązaniami komercyjnymi i literaturą
+
+Niniejszy rozdział zestawia przyjęte w pracy założenia dyskretyzacji – w szczególności rozmiar elementu względem szerokości ścieżki (ekstrudatu) i wysokości warstwy – z praktyką stosowaną w oprogramowaniu komercyjnym oraz w literaturze naukowej, a także omawia stosowane tam metody ograniczania kosztu obliczeń. Przegląd opiera się na dokumentacji producentów i publikacjach wymienionych w bibliografii (punkt 10.6). W przypadkach, w których źródło nie zostało zweryfikowane bezpośrednio, zaznaczono to w tekście.
+
+W niniejszej pracy przyjęto element o wymiarach 0,45 × 0,45 × 0,2 mm, tj. o szerokości równej szerokości ekstruzji i wysokości równej wysokości warstwy; jeden element odpowiada więc fragmentowi jednej ścieżki w jednej warstwie, a aktywacja elementów jest binarna (element nieaktywny albo w całości aktywny).
+
+### 10.1. Oprogramowanie komercyjne
+
+**Abaqus (Dassault Systèmes, moduł AM Modeler / AM plug-in, procesy FDM i LDED).** Przekrój ścieżki modelowany jest jako prostokąt, którego szerokość i wysokość podawane są w tabeli parametrów `ABQ_AM_MaterialDeposition_Bead` [2]. Elementy aktywowane są na podstawie przecięcia ścieżki narzędzia z siatką (*toolpath–mesh intersection*), dzięki czemu siatka nie musi odwzorowywać przebiegu ścieżki [2]. Należy zaznaczyć, że strona dokumentacji [2] zwróciła przy próbie dostępu błąd HTTP 403, a przytoczone informacje o tabeli parametrów ścieżki pochodzą ze streszczeń tej strony w wynikach wyszukiwania i nie zostały zweryfikowane w pełnym tekście. Abaqus/Standard umożliwia częściową aktywację elementów bryłowych: dodawany ułamek objętości elementu może być dowolny, a uśrednione (zhomogenizowane) zmienne stanu wyznaczane są regułą mieszanin [1, 3]. Dokumentacja ostrzega, że zbyt małe ułamki objętości mogą prowadzić do osobliwości numerycznej [1]. Starsza dokumentacja (z 2017 r.) dopuszczała wyłącznie aktywację binarną 0/1. Częściowa aktywacja oznacza, że elementy mogą być większe od przekroju ścieżki i wypełniane częściowo.
+
+**Ansys Additive (Workbench Additive, proces metalowy PBF – stapianie w złożu proszku).** Stosowane są tzw. superwarstwy (*super layers*): jedna warstwa elementów reprezentuje 10–20 fizycznych warstw proszku, co dla warstw o grubości 25 µm odpowiada elementom o wysokości 0,25–0,5 mm [4]. Czas obliczeń szacowany jest zależnością [4]
+$$
+t_{\text{obl}} \approx t_{\text{sym}} \cdot \left(\frac{h_{\text{siatki}}}{h_{\text{warstwy}}}\right)^{0{,}33},
+$$
+gdzie $h_{\text{siatki}}$ jest wysokością warstwy elementów, a $h_{\text{warstwy}}$ – grubością nakładanej warstwy. Wszystkie warstwy elementów muszą mieć jednakową wysokość [5]. Adaptacyjna siatka typu *octree* (*AM octree adaptive meshing*) łączy w uprzednio nałożonych warstwach 8 sześciennych wokseli w jeden [6]. Workbench Additive nagrzewa jednocześnie całe grupy warstw, natomiast Additive Print modeluje proces punkt po punkcie wzdłuż wektorów skanowania [4]. Informacje pochodzą ze streszczeń stron dokumentacji [4–6] w wynikach wyszukiwania. Należy podkreślić różnicę skali: warstwy w procesach metalowych mają grubość 20–50 µm, więc bezwzględna wysokość elementu jest porównywalna z przyjętą w niniejszej pracy wartością 0,2 mm lub od niej większa.
+
+**Autodesk Netfabb Local Simulation (procesy metalowe).** Stosowana jest prostopadłościenna siatka wokselowa [7]. Parametr *layers per element* określa najmniejszy rozmiar elementu, np. 0,04 mm × 5 = 0,20 mm; wersja Utility LT dopuszcza co najwyżej 20 warstw na element [7]. Parametr *coarsening generations* określa łączenie małych elementów w większe [8]. Zalecana reguła praktyczna to co najmniej 2 elementy na grubości ścianki, przy czym grubość elementu nie powinna przekraczać połowy grubości najcieńszej ścianki; zalecane jest również przeprowadzenie analizy zbieżności siatki [9].
+
+### 10.2. Literatura dotycząca procesu FFF/FDM
+
+**Moritzer i Hecker (2022)** [10] przeprowadzili symulację procesu FDM w programie Abaqus 2019 z modułem AM, metodą aktywacji elementów (*birth–death*), dla sześcianu o boku 15 mm. Siatka standardowa miała wymiary 0,45 mm w płaszczyźnie x-y (szerokość ścieżki) i 0,2 mm w kierunku z (wysokość warstwy), a więc identyczne z przyjętymi w niniejszej pracy. Badano warianty o wysokości elementu równej 2-, 3- i 5-krotności wysokości warstwy oraz o wymiarze w płaszczyźnie x-y równym 0,5 i 0,2 szerokości ścieżki; wariantu 0,2 nie udało się obliczyć z powodu niewystarczającej pamięci RAM. Rozdzielczość siatki miała istotny wpływ na wyniki; największe odchylenie w kierunku x wykazał wariant z trzema warstwami na element. Wielkość przyrostu czasowego nie miała istotnego wpływu na wyniki. Czas obliczeń rósł liniowo z liczbą elementów, a obliczenia na 40 wątkach procesora były wolniejsze niż na jednym wątku. Autorzy stwierdzają, że takie podejście nie jest właściwe do precyzyjnego przewidywania odchyłek geometrycznych.
+
+**Ramos, Mittermeier i Kiendl (2022)** [11] stosowali program Ansys Mechanical APDL 19.2 i elementy SOLID70; domyślny rozmiar elementu odpowiadał szerokości ekstrudowanego filamentu i wysokości warstwy, a przed wszystkimi symulacjami przeprowadzono analizy zbieżności.
+
+**Ramos, Mittermeier i Kiendl (2023)** [12] w tym samym środowisku (Ansys Mechanical APDL 19.2, SOLID70) przyjęli szerokość elementu równą szerokości filamentu (0,5 mm), długość równą szerokości i wysokość równą wysokości warstwy (0,2 mm), dla PLA, temperatury dyszy 210 °C i stołu 60 °C. Zastosowali hybrydową aktywację elementów oraz adaptacyjne, sterowane oszacowaniem błędu zgrubianie siatki w starszym materiale, ze współczynnikiem 2 w kierunkach x, y i z na każdy poziom zgrubienia. Samo przesiatkowanie zmniejszyło czas obliczeń do 50% czasu modelu domyślnego, a przesiatkowanie połączone ze zgrubianiem – do 19%, przy odchyleniach temperatury rzędu 5%. Test obejmował 62 720 kroków czasowych.
+
+**Zeng i in. (2019)** [13] (Ford we współpracy z LSTC) stosowali program LS-DYNA. Zwracają uwagę, że w siatce wokselowej rozmiar elementu jest w dużej mierze wyznaczony przez wysokość warstwy. Zamiast tego zastosowali aktywację stanu materiału sterowaną warunkiem `*BOUNDARY_TEMPERATURE_TRAJECTORY`, który uniezależnia siatkę od ścieżki druku. Zastosowano siatkę dopasowaną do geometrii części, której rozmiar w płaszczyźnie druku może być znacznie większy niż w kierunku narastania, co istotnie zmniejsza liczbę elementów. Przyjęto jedną warstwę elementów na jedną drukowaną warstwę (0,4 mm) przy szerokości ścieżki 0,3 mm. Autorzy zauważają również, że większość szybkich metod łączy warstwy, co pomija większość wpływów procesowych.
+
+### 10.3. Zestawienie
+
+| Narzędzie / praca | Proces | Rozmiar elementu względem ścieżki i warstwy | Metoda ograniczenia kosztu obliczeń | Źródło |
+|---|---|---|---|---|
+| Niniejsza praca | FFF (PLA) | 0,45 × 0,45 × 0,2 mm = szerokość ekstruzji × wysokość warstwy | Solver rzadki, układ zredukowany, CG na GPU, łączenie ruchów jałowych (etapy 1–6) | – |
+| Abaqus AM | FDM, LDED | Dowolny; częściowa aktywacja dopuszcza elementy większe od ścieżki | Aktywacja przez przecięcie ścieżki z siatką, częściowa aktywacja | [1–3] |
+| Ansys Workbench Additive | metal PBF | 10–20 warstw na element (0,25–0,5 mm przy warstwie 25 µm) | Superwarstwy, siatka *octree* (8 wokseli → 1) | [4–6] |
+| Autodesk Netfabb | metal | *Layers per element*, do 20 warstw w Utility LT | Siatka wokselowa, *coarsening generations* | [7–9] |
+| Moritzer, Hecker 2022 | FDM | Standard 0,45 × 0,2 mm; warianty 2–5 warstw na element | Badanie wpływu zgrubienia (wynik: istotny wpływ) | [10] |
+| Ramos i in. 2022 | FFF | Szerokość filamentu × wysokość warstwy | – | [11] |
+| Ramos i in. 2023 | FFF (PLA) | 0,5 × 0,5 × 0,2 mm | Przesiatkowanie i adaptacyjne zgrubianie (19% czasu) | [12] |
+| Zeng i in. 2019 | FFF | Jedna warstwa elementów na warstwę 0,4 mm, ścieżka 0,3 mm; w płaszczyźnie większe | Siatka dopasowana niezależna od ścieżki | [13] |
+
+### 10.4. Wnioski
+
+1. Przyjęty w niniejszej pracy element o wymiarach szerokość ekstruzji × wysokość warstwy (0,45 × 0,2 mm) odpowiada typowej praktyce w badaniach procesu FFF [11–13] oraz standardowej konfiguracji z pracy Moritzera i Heckera [10].
+2. Komercyjne narzędzia do procesów metalowych rutynowo łączą 10–20 warstw w jednym elemencie [4, 7], jednak warstwy w tych procesach są około dziesięciokrotnie cieńsze. Dla procesu FFF Moritzer i Hecker wykazali, że elementy obejmujące kilka warstw zmieniają wyniki [10]; bezpośrednie przeniesienie tego podejścia na FFF nie jest więc uzasadnione bez analizy zbieżności.
+3. Elementy większe od przekroju ścieżki w płaszczyźnie druku są możliwe przy częściowej aktywacji elementów (Abaqus [1]) lub przy siatce dopasowanej do części, niezależnej od ścieżki (LS-DYNA [13]). Wymaga to jednak odejścia od binarnej aktywacji stosowanej w niniejszej pracy.
+4. Najskuteczniejszym sposobem przyspieszenia obliczeń, stosowanym zarówno w oprogramowaniu komercyjnym, jak i w literaturze, jest utrzymywanie drobnej siatki w otoczeniu dyszy i zgrubianie siatki w starszym materiale (siatka *octree* w Ansys [6], *coarsening generations* w Netfabb [8], adaptacyjne zgrubianie w pracy Ramosa i in. – 19% czasu obliczeń [12]). Stanowi to naturalny kolejny etap rozwoju solvera opisanego w niniejszej pracy.
+
+### 10.5. Ograniczenia przeglądu
+
+- Program Digimat-AM (MSC/Hexagon) obsługuje proces FFF z siatką wokselową za pośrednictwem solvera Marc, jednak nie odnaleziono opisu ustawień siatki dla procesu FFF.
+- Nie odnaleziono opisu ustawień siatki w programie Simufact Additive.
+- Pełny tekst pracy Cattenone i in. (2019) dotyczącej symulacji odkształceń w procesie FDM w programie Abaqus (J. Manuf. Sci. Eng.) nie został przeanalizowany [14].
+- Część informacji o dokumentacji Abaqus [2] i Ansys [4–6] pochodzi ze streszczeń w wynikach wyszukiwania, a nie z bezpośredniej lektury pełnych stron dokumentacji.
+
+### 10.6. Bibliografia
+
+1. Dassault Systèmes, Dokumentacja programu Abaqus 2025, rozdział dotyczący aktywacji elementów. https://docs.software.vt.edu/abaqusv2025/English/SIMACAEANLRefMap/simaanl-c-elemactivation.htm
+2. Dassault Systèmes, Dokumentacja programu Abaqus 2024, rozdział dotyczący technik specjalnych dla wytwarzania przyrostowego (LDED). https://docs.software.vt.edu/abaqusv2024/English/SIMACAEANLRefMap/simaanl-c-amspecialpurpose-lded.htm (strona niedostępna przy próbie odczytu – HTTP 403; informacje ze streszczeń w wynikach wyszukiwania)
+3. Dassault Systèmes, Dokumentacja programu Abaqus 2024, procedura użytkownika UEPACTIVATIONVOL. https://docs.software.vt.edu/abaqusv2024/English/SIMACAESUBRefMap/simasub-c-uepactivationvol.htm
+4. Ansys, Inc., Dokumentacja Ansys Additive 2024 R2, wytwarzanie przyrostowe w środowisku Workbench. https://ansyshelp.ansys.com/public/Views/Secured/corp/v242/en/add_ag/add_ag_AM_in_WB.html
+5. Ansys, Inc., Dokumentacja Ansys Additive 2024 R2, ustawienia siatki. https://ansyshelp.ansys.com/public/Views/Secured/corp/v242/en/add_ag/apply_mesh_controls_wowiz.html
+6. Ansys, Inc., Dokumentacja Ansys Additive 2024 R2, adaptacyjna siatka typu octree. https://ansyshelp.ansys.com/public/Views/Secured/corp/v242/en/add_ag/add_ag_adv_top_octree.html
+7. Autodesk, Dokumentacja Netfabb Local Simulation 2019 (Utility), parametr layers per element. https://help.autodesk.com/cloudhelp/2019/ENU/NTFABLS-Utility-Help/files/GUID-C579FA00-7436-49BE-9CDE-019D161F024C.htm
+8. Autodesk, Dokumentacja Netfabb Local Simulation 2024, parametr coarsening generations. https://help.autodesk.com/cloudhelp/2024/ENU/NTFABLS-Help/files/GUID-18CE242B-84BB-4562-9F89-0CF53226A5FF.htm
+9. Autodesk, *Mesh convergence using Autodesk Netfabb Simulation*, Autodesk Advanced Manufacturing Blog, 8.12.2020. https://blogs.autodesk.com/advanced-manufacturing/2020/12/08/mesh-convergence-using-autodesk-netfabb-simulation
+10. Moritzer E., Hecker F., *Validation and comparison of FEM-simulation results of the fused deposition modeling process under consideration of different mesh resolutions*, Proceedings of the Solid Freeform Fabrication Symposium, 2022. https://utw10945.utweb.utexas.edu/sites/default/files/2022/Validation%20and%20Comparison%20of%20Fem-Simulation%20Result.pdf
+11. Ramos N., Mittermeier C., Kiendl J., *Experimental and numerical investigations on heat transfer in fused filament fabrication 3D-printed specimens*, The International Journal of Advanced Manufacturing Technology 118 (2022) 1367–1381. https://arxiv.org/abs/2305.04307
+12. Ramos N., Mittermeier C., Kiendl J., *Efficient simulation of the heat transfer in fused filament fabrication*, Journal of Manufacturing Processes 94 (2023) 550–563 (open access, CC BY). https://athene-forschung.unibw.de/doc/144991/144991.pdf
+13. Zeng D., Rebandt M., Lacaria G., Lee E., Su X., Zheng J., Zhu X., *Numerical simulation of the temperature history for plastic parts in fused filament fabrication (FFF) process*, Proceedings of the Solid Freeform Fabrication Symposium, 2019. https://utw10945.utweb.utexas.edu/sites/default/files/2019/106%20Numerical%20Simulation%20of%20the%20Temperature%20History%20fo.pdf
+14. Cattenone A. i in., praca dotycząca symulacji odkształceń w procesie FDM w programie Abaqus, Journal of Manufacturing Science and Engineering, 2019 (pełny tekst nie został przeanalizowany). https://iris.unipv.it/handle/11571/1248608
+
+---
+
+## 11. Podsumowanie
 
 | Etap | Commit | Problem | Zmiana | Weryfikacja (maks. $\lvert\Delta T\rvert$) | Efekt (pierwsze 1000 s przypadku głównego, o ile nie zaznaczono inaczej) |
 |---|---|---|---|---|---|
