@@ -432,7 +432,7 @@ Utrzymywanie macierzy na GPU między krokami i przesyłanie jedynie przyrostów 
 
 ## 10. Porównanie z rozwiązaniami komercyjnymi i literaturą
 
-Niniejszy rozdział zestawia przyjęte w pracy założenia dyskretyzacji – w szczególności rozmiar elementu względem szerokości ścieżki (ekstrudatu) i wysokości warstwy – z praktyką stosowaną w oprogramowaniu komercyjnym oraz w literaturze naukowej, a także omawia stosowane tam metody ograniczania kosztu obliczeń. Przegląd opiera się na dokumentacji producentów i publikacjach wymienionych w bibliografii (punkt 10.6). W przypadkach, w których źródło nie zostało zweryfikowane bezpośrednio, zaznaczono to w tekście.
+Niniejszy rozdział zestawia przyjęte w pracy założenia dyskretyzacji – w szczególności rozmiar elementu względem szerokości ścieżki (ekstrudatu) i wysokości warstwy – z praktyką stosowaną w oprogramowaniu komercyjnym oraz w literaturze naukowej, a także omawia stosowane tam metody ograniczania kosztu obliczeń. Przegląd opiera się na dokumentacji producentów i publikacjach wymienionych w bibliografii (punkt 10.7). W przypadkach, w których źródło nie zostało zweryfikowane bezpośrednio, zaznaczono to w tekście.
 
 W niniejszej pracy przyjęto element o wymiarach 0,45 × 0,45 × 0,2 mm, tj. o szerokości równej szerokości ekstruzji i wysokości równej wysokości warstwy; jeden element odpowiada więc fragmentowi jednej ścieżki w jednej warstwie, a aktywacja elementów jest binarna (element nieaktywny albo w całości aktywny).
 
@@ -471,21 +471,52 @@ gdzie $h_{\text{siatki}}$ jest wysokością warstwy elementów, a $h_{\text{wars
 | Ramos i in. 2023 | FFF (PLA) | 0,5 × 0,5 × 0,2 mm | Przesiatkowanie i adaptacyjne zgrubianie (19% czasu) | [12] |
 | Zeng i in. 2019 | FFF | Jedna warstwa elementów na warstwę 0,4 mm, ścieżka 0,3 mm; w płaszczyźnie większe | Siatka dopasowana niezależna od ścieżki | [13] |
 
-### 10.4. Wnioski
+### 10.4. Czas obliczeń względem czasu wydruku
+
+Opublikowanych danych umożliwiających porównanie czasu obliczeń z czasem rzeczywistego wydruku jest niewiele. Większość prac podaje czasy względne (w odniesieniu do własnego modelu bazowego) albo nie podaje ich wcale, a wyniki silnie zależą od sprzętu, rozdzielczości siatki i stopnia szczegółowości modelu. Poniższe porównanie ma zatem wyłącznie charakter orientacyjny.
+
+**Wynik niniejszej pracy (pomiar z 20.10.2026).** Obliczono pierwsze 5000 s wydruku przypadku głównego na GPU (RTX 2060 SUPER, Ryzen 5 5600), z `MERGE_TRAVEL 1`, $\Delta t$ = 1 s i `HISTORY_INTERVAL` 10 s:
+
+| Wielkość | Wartość |
+|---|---|
+| Czas obliczeń (wall time) | 1258 s (21 min); z uruchomieniem i zapisem wyników 21 min 17 s |
+| Odwzorowany czas wydruku | 5000 s (83 min) |
+| Stosunek czasu obliczeń do czasu wydruku | ok. 0,25–0,26 (ok. 4 razy szybciej niż wydruk) |
+| Aktywne elementy / węzły na końcu | 1 867 805 / 2 785 534 |
+| Wysokość części na końcu | 11,6 mm (podstawa 6,4 mm i ok. 5 mm ścianek) |
+| Liczba zapisanych stanów | 468 |
+| Czas rozwiązywania układów / agregacji | 830 s / 332 s |
+| Łączna liczba iteracji CG | 120 795 |
+
+Koszt kroku rośnie wraz z rozmiarem części, więc stosunek ten nie przenosi się na cały wydruk. Dla pełnego wydruku (oś czasu 12 049 s, ok. 7,46 mln węzłów na końcu) czas obliczeń oszacowano na ok. 2–2,5 h (szacunek, punkt 8.4), co odpowiada stosunkowi ok. 0,6–0,75 (szacunek).
+
+**Dane z literatury i od producentów:**
+
+- Gamdha i in. [15] (Iowa State University) – wokselowa/oktalna (*octree*) MES sterowana kodem G, biblioteka PETSc, do 256 procesorów. Przy wokselach 0,28 mm (równych wysokości warstwy): Stanford Bunny – 48 min obliczeń wobec 148 min wydruku (stosunek ok. 0,32), 3D Benchy – 55 min wobec 96 min (ok. 0,57). Końcowa liczba stopni swobody ok. 2,0–2,7 mln jest porównywalna z 2,8 mln węzłów w powyższym pomiarze, jednak obliczenia prowadzono na klastrze HPC. Autorzy wskazują obliczenia szybsze od rzeczywistego czasu druku jako jeden z głównych celów pracy. Przytaczają też pracę Baigesa i in. (adaptacyjna MES na siatce *octree* dla AM), w której ok. 100 kroków czasowych trwało ok. 500 min (dane cytowane za [15], źródło pierwotne nie zostało przeanalizowane).
+- Ramos i in. [12] podają wyłącznie czasy względne (zgrubianie: 0,16–0,35 czasu modelu domyślnego, 62 720 kroków czasowych), bez odniesienia do czasu wydruku.
+- Moritzer i Hecker [10] podają liniowy wzrost czasu obliczeń z liczbą elementów, lecz wartości liczbowe przedstawiono jedynie na wykresie; w tekście nie odnaleziono odniesienia do czasu wydruku.
+- Aibuild [16] (producent oprogramowania dla wielkoformatowego druku z ekstruzją) podaje w materiałach marketingowych wyniki „wewnętrznych testów": ok. 100 h dla ogólnego programu MES, ok. 30 h dla programu MES dedykowanego AM i ok. 4 h dla własnego rozwiązania GPU w chmurze, bez wskazania części ani czasu jej wydruku (wspomniano jedynie ogólnie o wydrukach wielkoformatowych trwających 20 h). Danych tych nie należy traktować jako porównania naukowego.
+- Dla kontekstu, w innym procesie (metalowy PBF): symulacje w skali całej części z odwzorowaniem ścieżek skanowania trwają od kilku godzin do ok. tygodnia [17]; Denlinger i in. raportowali ok. 15 h obliczeń cieplnych dla części o 107 warstwach na 16 rdzeniach (dane cytowane za [18]).
+- Nie odnaleziono opublikowanych czasów obliczeń w odniesieniu do czasu wydruku dla programów Abaqus AM Modeler (FDM), Digimat-AM (FFF), Ansys i Netfabb. Raport projektu PADICTON (CORDIS) dotyczący Digimat-AM podaje jedynie, że nowy solver iteracyjny skrócił czas symulacji cieplnej o 30% [19].
+
+**Wniosek.** Ze względu na niewielką liczbę porównywalnych danych oraz silną zależność od sprzętu, siatki i modelu porównanie ma charakter wyłącznie orientacyjny. W tych granicach symulacja opracowana w niniejszej pracy przebiega szybciej niż rzeczywisty wydruk (stosunek ok. 0,25–0,26 zmierzony dla pierwszych 5000 s, ok. 0,6–0,75 oszacowany dla całego wydruku). Mieści się to w zakresie jedynej bezpośrednio porównywalnej pracy dotyczącej FFF (0,32–0,57 [15]), przy czym wynik uzyskano na pojedynczym komputerze stacjonarnym z konsumencką kartą graficzną, a nie na klastrze z 256 procesorami.
+
+### 10.5. Wnioski
 
 1. Przyjęty w niniejszej pracy element o wymiarach szerokość ekstruzji × wysokość warstwy (0,45 × 0,2 mm) odpowiada typowej praktyce w badaniach procesu FFF [11–13] oraz standardowej konfiguracji z pracy Moritzera i Heckera [10].
 2. Komercyjne narzędzia do procesów metalowych rutynowo łączą 10–20 warstw w jednym elemencie [4, 7], jednak warstwy w tych procesach są około dziesięciokrotnie cieńsze. Dla procesu FFF Moritzer i Hecker wykazali, że elementy obejmujące kilka warstw zmieniają wyniki [10]; bezpośrednie przeniesienie tego podejścia na FFF nie jest więc uzasadnione bez analizy zbieżności.
 3. Elementy większe od przekroju ścieżki w płaszczyźnie druku są możliwe przy częściowej aktywacji elementów (Abaqus [1]) lub przy siatce dopasowanej do części, niezależnej od ścieżki (LS-DYNA [13]). Wymaga to jednak odejścia od binarnej aktywacji stosowanej w niniejszej pracy.
 4. Najskuteczniejszym sposobem przyspieszenia obliczeń, stosowanym zarówno w oprogramowaniu komercyjnym, jak i w literaturze, jest utrzymywanie drobnej siatki w otoczeniu dyszy i zgrubianie siatki w starszym materiale (siatka *octree* w Ansys [6], *coarsening generations* w Netfabb [8], adaptacyjne zgrubianie w pracy Ramosa i in. – 19% czasu obliczeń [12]). Stanowi to naturalny kolejny etap rozwoju solvera opisanego w niniejszej pracy.
 
-### 10.5. Ograniczenia przeglądu
+### 10.6. Ograniczenia przeglądu
 
 - Program Digimat-AM (MSC/Hexagon) obsługuje proces FFF z siatką wokselową za pośrednictwem solvera Marc, jednak nie odnaleziono opisu ustawień siatki dla procesu FFF.
 - Nie odnaleziono opisu ustawień siatki w programie Simufact Additive.
 - Pełny tekst pracy Cattenone i in. (2019) dotyczącej symulacji odkształceń w procesie FDM w programie Abaqus (J. Manuf. Sci. Eng.) nie został przeanalizowany [14].
+- Dane o czasie obliczeń względem czasu wydruku są nieliczne i niejednorodne (punkt 10.4); nie odnaleziono takich danych dla programów komercyjnych do procesu FFF.
 - Część informacji o dokumentacji Abaqus [2] i Ansys [4–6] pochodzi ze streszczeń w wynikach wyszukiwania, a nie z bezpośredniej lektury pełnych stron dokumentacji.
 
-### 10.6. Bibliografia
+### 10.7. Bibliografia
 
 1. Dassault Systèmes, Dokumentacja programu Abaqus 2025, rozdział dotyczący aktywacji elementów. https://docs.software.vt.edu/abaqusv2025/English/SIMACAEANLRefMap/simaanl-c-elemactivation.htm
 2. Dassault Systèmes, Dokumentacja programu Abaqus 2024, rozdział dotyczący technik specjalnych dla wytwarzania przyrostowego (LDED). https://docs.software.vt.edu/abaqusv2024/English/SIMACAEANLRefMap/simaanl-c-amspecialpurpose-lded.htm (strona niedostępna przy próbie odczytu – HTTP 403; informacje ze streszczeń w wynikach wyszukiwania)
@@ -501,6 +532,11 @@ gdzie $h_{\text{siatki}}$ jest wysokością warstwy elementów, a $h_{\text{wars
 12. Ramos N., Mittermeier C., Kiendl J., *Efficient simulation of the heat transfer in fused filament fabrication*, Journal of Manufacturing Processes 94 (2023) 550–563 (open access, CC BY). https://athene-forschung.unibw.de/doc/144991/144991.pdf
 13. Zeng D., Rebandt M., Lacaria G., Lee E., Su X., Zheng J., Zhu X., *Numerical simulation of the temperature history for plastic parts in fused filament fabrication (FFF) process*, Proceedings of the Solid Freeform Fabrication Symposium, 2019. https://utw10945.utweb.utexas.edu/sites/default/files/2019/106%20Numerical%20Simulation%20of%20the%20Temperature%20History%20fo.pdf
 14. Cattenone A. i in., praca dotycząca symulacji odkształceń w procesie FDM w programie Abaqus, Journal of Manufacturing Science and Engineering, 2019 (pełny tekst nie został przeanalizowany). https://iris.unipv.it/handle/11571/1248608
+15. Gamdha D., Saurabh K., Ganapathysubramanian B., Krishnamurthy A., *High-Resolution Thermal Simulation Framework for Extrusion-based Additive Manufacturing of Complex Geometries*, arXiv:2305.07120. https://arxiv.org/abs/2305.07120
+16. Aibuild, *Finite element thermal simulation* (materiały producenta). https://ai-build.com/resources/finite-element-thermal-simulation/
+17. Praca dotycząca metody STEAM symulacji procesu metalowego PBF, Additive Manufacturing, 2026. https://www.sciencedirect.com/science/article/pii/S2214860426000163
+18. Praca w czasopiśmie Additive Manufacturing cytująca wyniki Denlingera i in. https://www.sciencedirect.com/science/article/abs/pii/S2214860420311040
+19. CORDIS, projekt PADICTON (nr 864819), sprawozdanie. https://cordis.europa.eu/project/id/864819/reporting/fr
 
 ---
 
