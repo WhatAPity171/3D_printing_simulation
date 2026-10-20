@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -88,6 +89,19 @@ class SimulationHistory:
     def __len__(self) -> int:
         return len(self.snapshots)
 
+    def checkpoint(self) -> Path | None:
+        """
+        While streaming: flush the temperature file and write the metadata .npz for every
+        snapshot recorded so far, so an interrupted run can still be loaded.
+        Uncompressed (fast); the final save() compresses.
+        """
+        if self._sink is None:
+            return None
+        self._sink.flush()
+        os.fsync(self._sink.fileno())
+        self._write_meta(self.stream_to, compressed=False)
+        return self.stream_to
+
     def save(self, path: str | Path | None = None) -> Path:
         """Write geometry + snapshot metadata (.npz) and, if not streamed, the temperature file."""
         if self._sink is not None:
@@ -97,26 +111,33 @@ class SimulationHistory:
         if path is None:
             raise ValueError("No path given and history was not streamed.")
         path.parent.mkdir(parents=True, exist_ok=True)
-        s = self.snapshots
         if self.stream_to is None or Path(path) != Path(self.stream_to):
             with open(temperature_file(path), "wb") as f:
-                for x in s:
+                for x in self.snapshots:
                     x.T.tofile(f)
-        np.savez_compressed(
-            path,
-            version=_FORMAT_VERSION,
-            nodes=self.nodes,
-            elem_nodes=self.elem_nodes,
-            elem_cells=self.elem_cells,
-            params=np.array([self.t_ambient, self.t_extrude, self.t_bed]),
-            times=np.array([x.time for x in s]),
-            n_active=np.array([x.n_active for x in s], dtype=np.int64),
-            n_nodes=np.array([x.n_nodes for x in s], dtype=np.int64),
-            t_range=np.array([(x.t_min, x.t_max) for x in s]).reshape(len(s), 2),
-            kinds=np.array([x.kind for x in s], dtype=str),
-            nozzle=np.array([x.nozzle for x in s]).reshape(len(s), 3),
-        )
+        self._write_meta(path, compressed=True)
         return path
+
+    def _write_meta(self, path: Path, compressed: bool) -> None:
+        """Write the .npz via a temporary file + rename, so a crash never leaves a broken file."""
+        s = self.snapshots
+        tmp = Path(str(path) + ".tmp")
+        with open(tmp, "wb") as f:
+            (np.savez_compressed if compressed else np.savez)(
+                f,
+                version=_FORMAT_VERSION,
+                nodes=self.nodes,
+                elem_nodes=self.elem_nodes,
+                elem_cells=self.elem_cells,
+                params=np.array([self.t_ambient, self.t_extrude, self.t_bed]),
+                times=np.array([x.time for x in s]),
+                n_active=np.array([x.n_active for x in s], dtype=np.int64),
+                n_nodes=np.array([x.n_nodes for x in s], dtype=np.int64),
+                t_range=np.array([(x.t_min, x.t_max) for x in s]).reshape(len(s), 2),
+                kinds=np.array([x.kind for x in s], dtype=str),
+                nozzle=np.array([x.nozzle for x in s]).reshape(len(s), 3),
+            )
+        os.replace(tmp, path)
 
     @classmethod
     def load(cls, path: str | Path) -> SimulationHistory:
