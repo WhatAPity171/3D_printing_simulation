@@ -1,5 +1,6 @@
 numpy
 scipy
 matplotlib
+pyvista
 # optional: CG on an NVIDIA GPU (SOLVER_DEVICE auto/gpu in simulation_settings.txt)
 # cupy-cuda12x[ctk]

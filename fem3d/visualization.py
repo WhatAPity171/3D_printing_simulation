@@ -31,6 +31,7 @@ from matplotlib.tri import Triangulation
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 
 from .mes_classes_3d import FACE_NEIGHBOR, FACE_NODES
+from .render3d import PyVistaView3D, pyvista_module
 from .simulation_history import SimulationHistory, Snapshot
 
 _FACE_NODES = np.array(FACE_NODES)
@@ -58,53 +59,47 @@ def _shade(rgba: np.ndarray, quads: np.ndarray) -> np.ndarray:
     return out
 
 
-def _cell_keys(cells: np.ndarray, dims: np.ndarray) -> np.ndarray:
-    """Unique int64 key per (ex, ey, ez); cells are shifted by 1 so neighbors at -1 stay valid."""
-    c = cells + 1
-    return (c[:, 2] * dims[1] + c[:, 1]) * dims[0] + c[:, 0]
-
-
-def exterior_faces(elem_cells: np.ndarray, n_active: int, skip_bed: bool = True) -> list[tuple[int, int]]:
-    """(element index, face index) of faces of elements [0, n_active) without an active neighbor."""
-    cells = elem_cells[:n_active]
+def exterior_faces(elem_cells: np.ndarray, n_active: int, skip_bed: bool = True) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Faces of elements [0, n_active) without an active neighbor, as (element indices, face indices).
+    Uses a dense occupancy grid over the bounding box of the active cells (fast for millions of cells).
+    """
+    cells = elem_cells[:n_active].astype(np.int64)
     if not len(cells):
-        return []
-    dims = cells.max(axis=0) + 3
-    keys = np.sort(_cell_keys(cells, dims))
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+    c = cells - cells.min(axis=0) + 1             # 1-cell empty margin on every side
+    solid = np.zeros(c.max(axis=0) + 2, dtype=bool)
+    solid[c[:, 0], c[:, 1], c[:, 2]] = True
     out_e, out_f = [], []
     for f, d in enumerate(FACE_NEIGHBOR):
-        nb = _cell_keys(cells + np.array(d), dims)
-        pos = np.minimum(np.searchsorted(keys, nb), len(keys) - 1)
-        free = keys[pos] != nb
+        nb = c + np.array(d)
+        free = ~solid[nb[:, 0], nb[:, 1], nb[:, 2]]
         if skip_bed and f == 0:
             free &= cells[:, 2] > 0  # bottom faces lying on the bed are never visible
         idx = np.flatnonzero(free)
         out_e.append(idx)
         out_f.append(np.full(len(idx), f))
-    e, f = np.concatenate(out_e), np.concatenate(out_f)
-    order = np.lexsort((f, e))
-    return list(zip(e[order].tolist(), f[order].tolist()))
+    return np.concatenate(out_e), np.concatenate(out_f)
 
 
 def interpolated_face_quads(
-    hist: SimulationHistory, T: np.ndarray, faces: list[tuple[int, int]], subdiv: int
+    hist: SimulationHistory, T: np.ndarray, faces: tuple[np.ndarray, np.ndarray], subdiv: int
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Split each face into sub-quads (count proportional to edge length) and
     bilinearly interpolate T at each sub-quad center.
     Returns quads (Q, 4, 3) and their temperatures (Q,).
     """
-    if not faces:
+    e_idx, f_idx = faces
+    if not len(e_idx):
         return np.zeros((0, 4, 3)), np.zeros(0)
 
-    e_idx = np.array([e for e, _ in faces])
-    f_idx = np.array([f for _, f in faces])
     corner_ids = hist.elem_nodes[e_idx[:, None], _FACE_NODES[f_idx]]  # (F, 4)
     P = hist.nodes[corner_ids]                                        # (F, 4, 3)
     Tc = T[corner_ids]                                                # (F, 4)
 
     # keep big meshes drawable: at most ~_MAX_QUADS sub-quads in total
-    subdiv = max(1, min(subdiv, int(np.sqrt(_MAX_QUADS / len(faces)))))
+    subdiv = max(1, min(subdiv, int(np.sqrt(_MAX_QUADS / len(e_idx)))))
     len_u = np.linalg.norm(P[:, 1] - P[:, 0], axis=1)
     len_v = np.linalg.norm(P[:, 3] - P[:, 0], axis=1)
     ref = max(len_u.max(), len_v.max())
@@ -160,8 +155,12 @@ class TemperatureView:
         show_edges: bool = True,
         fig: Figure | None = None,
         gamma: float = 0.5,
+        renderer: str = "auto",
     ):
-        """Pass `fig` to draw into an existing Figure (e.g. embedded in a Tk window)."""
+        """
+        Pass `fig` to draw into an existing Figure (e.g. embedded in a Tk window).
+        renderer: "pyvista" (GPU via VTK), "matplotlib" (CPU, slow on large parts) or "auto".
+        """
         if not hist.snapshots:
             raise ValueError("History has no snapshots.")
         self.hist = hist
@@ -188,11 +187,24 @@ class TemperatureView:
 
         self.fig = fig if fig is not None else plt.figure(figsize=(13, 6.2))
         gs = self.fig.add_gridspec(1, 3, width_ratios=[1.45, 1.0, 0.05], wspace=0.3)
-        self.ax3d = self.fig.add_subplot(gs[0, 0], projection="3d")
+        if renderer not in ("auto", "pyvista", "matplotlib"):
+            raise ValueError(f"renderer must be auto/pyvista/matplotlib, got {renderer!r}")
+        if renderer == "pyvista" and pyvista_module() is None:
+            raise RuntimeError("renderer 'pyvista' requested, but PyVista/VTK is not installed.")
+        self.view3d = None
+        if renderer != "matplotlib" and pyvista_module() is not None:
+            # 3D panel shows an image rendered by VTK on the GPU
+            self.ax3d = self.fig.add_subplot(gs[0, 0])
+            self.ax3d.set_axis_off()
+            self.ax3d.set_navigate(False)
+            self.view3d = PyVistaView3D(hist, self.cmap, self.norm, self.origin, self.extent, z_scale, exterior_faces)
+            self._img = None
+        else:
+            self.ax3d = self.fig.add_subplot(gs[0, 0], projection="3d")
+            self.ax3d.view_init(elev=28, azim=-60)
         self.ax2d = self.fig.add_subplot(gs[0, 1])
         cax = self.fig.add_subplot(gs[0, 2])
         self.fig.colorbar(cm.ScalarMappable(norm=self.norm, cmap=self.cmap), cax=cax, label="Temperature [°C]")
-        self.ax3d.view_init(elev=28, azim=-60)
         self.title = self.fig.suptitle("")
 
     def draw(self, idx: int) -> None:
@@ -209,6 +221,10 @@ class TemperatureView:
         return np.clip(T, self.norm.vmin, self.norm.vmax)
 
     def _draw_3d(self, snap: Snapshot, T: np.ndarray) -> None:
+        if self.view3d is not None:
+            self.view3d.set_frame(snap, T)
+            self._render_vtk()
+            return
         ax = self.ax3d
         elev, azim = ax.elev, ax.azim
         ax.cla()
@@ -221,13 +237,12 @@ class TemperatureView:
 
         faces = exterior_faces(self.hist.elem_cells, snap.n_active)
         quads, temps = interpolated_face_quads(self.hist, T, faces, self.subdiv)
+        e_idx, f_idx = faces
         if len(quads):
             rgba = _shade(self.cmap(self.norm(self._clip(temps))), quads)
             # edges in the face color hide anti-aliasing seams between sub-quads
             ax.add_collection3d(Poly3DCollection(quads, facecolors=rgba, edgecolors=rgba, linewidths=0.3))
-        if self.show_edges and 0 < len(faces) <= _MAX_EDGES:
-            e_idx = np.array([e for e, _ in faces])
-            f_idx = np.array([f for _, f in faces])
+        if self.show_edges and 0 < len(e_idx) <= _MAX_EDGES:
             pts = self.hist.nodes[self.hist.elem_nodes[e_idx[:, None], _FACE_NODES[f_idx]]]
             segs = np.stack([pts, np.roll(pts, -1, axis=1)], axis=2).reshape(-1, 2, 3)
             ax.add_collection3d(Line3DCollection(segs, colors=(0, 0, 0, 0.25), linewidths=0.4))
@@ -245,6 +260,66 @@ class TemperatureView:
         ax.set_ylabel("y [mm]")
         ax.zaxis.set_major_locator(MaxNLocator(3))
         ax.set_title(f"3D view (z [mm] stretched ×{self.z_scale:g})", fontsize=10)
+
+    # --- VTK 3D panel ---------------------------------------------------------
+    def _render_vtk(self) -> None:
+        """Render the VTK scene at the 3D panel's pixel size and show it in the axes."""
+        pos = self.ax3d.get_position()
+        w_in, h_in = self.fig.get_size_inches()
+        scale = 1.3 * self.fig.dpi  # a bit above screen resolution, for sharper exports
+        img = self.view3d.render(pos.width * w_in * scale, pos.height * h_in * scale)
+        if self._img is None:
+            self._img = self.ax3d.imshow(img, aspect="auto", interpolation="antialiased")
+            self.ax3d.set_title(f"3D view (VTK/GPU, z stretched ×{self.z_scale:g}; drag to rotate, scroll to zoom)",
+                                fontsize=10)
+        else:
+            self._img.set_data(img)
+
+    def connect_mouse(self) -> None:
+        """Drag in the 3D panel to rotate, scroll to zoom (VTK renderer; matplotlib 3D rotates by itself)."""
+        if self.view3d is None:
+            return
+        canvas = self.fig.canvas
+        state = {"xy": None}
+
+        def press(ev):
+            if ev.inaxes is self.ax3d and ev.button == 1:
+                state["xy"] = (ev.x, ev.y)
+
+        def release(ev):
+            state["xy"] = None
+
+        def motion(ev):
+            if state["xy"] is None or ev.x is None:
+                return
+            dx, dy = ev.x - state["xy"][0], ev.y - state["xy"][1]
+            state["xy"] = (ev.x, ev.y)
+            self.view3d.set_camera(elev=self.view3d.elev - 0.4 * dy, azim=self.view3d.azim - 0.4 * dx)
+            self.refresh_3d()
+
+        def scroll(ev):
+            if ev.inaxes is self.ax3d:
+                self.view3d.set_camera(zoom=self.view3d.zoom * (1.15 if ev.button == "up" else 1 / 1.15))
+                self.refresh_3d()
+
+        for name, fn in (("button_press_event", press), ("button_release_event", release),
+                         ("motion_notify_event", motion), ("scroll_event", scroll)):
+            canvas.mpl_connect(name, fn)
+
+    def refresh_3d(self) -> None:
+        """Re-render only the 3D panel (camera changed) and blit it, without redrawing the whole figure."""
+        self._render_vtk()
+        canvas = self.fig.canvas
+        if getattr(canvas, "supports_blit", False) and self._img is not None:
+            self.ax3d.draw_artist(self._img)
+            canvas.blit(self.ax3d.bbox)
+        else:
+            canvas.draw_idle()
+
+    def close(self) -> None:
+        if self.view3d is not None:
+            self.view3d.close()
+            self.view3d = None
 
     def _draw_top(self, snap: Snapshot, T: np.ndarray) -> None:
         ax = self.ax2d
@@ -307,8 +382,10 @@ def show_interactive(hist: SimulationHistory, start: int = -1, **view_kw) -> Non
             (timer.start if playing["on"] else timer.stop)()
 
     view.fig.canvas.mpl_connect("key_press_event", on_key)
+    view.connect_mouse()
     view.draw(int(slider.val) - 1)
     plt.show()
+    view.close()
 
 
 def _offscreen_figure() -> Figure:
@@ -324,6 +401,7 @@ def save_snapshot(hist: SimulationHistory, path: str | Path, frame: int = -1, dp
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     view.fig.savefig(path, dpi=dpi, bbox_inches="tight")
+    view.close()
     return path
 
 
@@ -335,6 +413,7 @@ def save_animation(hist: SimulationHistory, path: str | Path, fps: float = 3.0, 
     writer = animation.FFMpegWriter(fps=fps) if path.suffix.lower() == ".mp4" else animation.PillowWriter(fps=fps)
     anim = animation.FuncAnimation(view.fig, view.draw, frames=len(hist), repeat=False)
     anim.save(path, writer=writer, dpi=dpi)
+    view.close()
     return path
 
 
@@ -350,12 +429,15 @@ def _main() -> None:
     p.add_argument("--gamma", type=float, default=0.5,
                    help="color scale exponent: <1 spreads colors over low temperatures, 1 = linear")
     p.add_argument("--z-scale", type=float, default=None, help="Z exaggeration (auto by default)")
+    p.add_argument("--renderer", choices=("auto", "pyvista", "matplotlib"), default="auto",
+                   help="3D panel: VTK on the GPU (pyvista, default when installed) or matplotlib (CPU)")
     p.add_argument("--t-range", type=float, nargs=2, metavar=("TMIN", "TMAX"),
                    help="fixed color scale in °C (default: min/max over the whole run)")
     args = p.parse_args()
 
     hist = SimulationHistory.load(args.history)
-    kw = dict(subdiv=args.subdiv, cmap=args.cmap, z_scale=args.z_scale, t_range=args.t_range, gamma=args.gamma)
+    kw = dict(subdiv=args.subdiv, cmap=args.cmap, z_scale=args.z_scale, t_range=args.t_range, gamma=args.gamma,
+              renderer=args.renderer)
     if args.png:
         print(f"Saved: {save_snapshot(hist, args.png, frame=args.frame, **kw)}")
     if args.gif:

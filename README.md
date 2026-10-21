@@ -42,7 +42,8 @@ fem3d/                the simulation package
   mes_classes_3d.py   grid, HEX8 universal element, face definitions, path-to-cell lookup
   gauss_legendre.py   Gauss-Legendre quadrature points and weights
   simulation_history.py  saving/loading results (snapshots of the temperature field)
-  visualization.py    matplotlib viewer and PNG/GIF/MP4 export, also a CLI
+  visualization.py    viewer (top view + 3D panel) and PNG/GIF/MP4 export, also a CLI
+  render3d.py         GPU 3D panel with PyVista/VTK (nodal colour interpolation, mouse rotation)
   paths.py            project folders (config/, gcode/, output/...)
 config/               settings files
   simulation_settings.txt   default: 0.45 x 0.45 x 0.2 mm elements, domain for the 65x5base print
@@ -66,7 +67,8 @@ Requires Python 3.13 (3.10+ syntax is used throughout).
 python -m pip install -r requirements.txt
 ```
 
-This installs NumPy, SciPy and matplotlib. Tkinter (for the GUI) ships with the standard
+This installs NumPy, SciPy, matplotlib and PyVista (VTK, used for the GPU 3D view;
+without it the viewer falls back to the slower matplotlib 3D view). Tkinter (for the GUI) ships with the standard
 python.org installers.
 
 Optional GPU solver for an NVIDIA card (CUDA 12):
@@ -134,8 +136,13 @@ python -m fem3d.visualization output/results/test_square_prusa.npz
 ```
 
 Without `--png` or `--gif` it opens an interactive window: a 3D view of the printed part
-(colours interpolated inside each face with the HEX8 face shape functions) and a top view,
-with a step slider. Left/right arrows step, space plays/pauses.
+and a top view, with a step slider. Left/right arrows step, space plays/pauses.
+
+The 3D panel is rendered by VTK on the GPU (PyVista): the visible element faces form one
+surface whose points are the FEM nodes, so the nodal temperatures are interpolated across
+each face by the graphics card. Drag in the 3D panel to rotate, scroll to zoom. Without
+PyVista (or with `--renderer matplotlib`) the panel uses matplotlib 3D, which subdivides each
+face and interpolates with the HEX8 face shape functions, but is slow for large parts.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -147,7 +154,8 @@ with a step slider. Left/right arrows step, space plays/pauses.
 | `--gamma G` | `0.5` | colour scale exponent; < 1 gives more colour range to low temperatures, 1 = linear |
 | `--t-range TMIN TMAX` | whole-run min/max | fixed colour scale in °C |
 | `--z-scale S` | auto | Z exaggeration of the 3D view |
-| `--subdiv N` | `8` | sub-quads per longest element edge (lower = faster drawing) |
+| `--renderer R` | `auto` | 3D panel: `pyvista` (VTK on the GPU, default when installed) or `matplotlib` |
+| `--subdiv N` | `8` | matplotlib renderer only: sub-quads per longest element edge |
 
 Example:
 
@@ -231,6 +239,10 @@ What makes this possible:
 - `MERGE_TRAVEL 1` roughly halves the number of thermal solves;
 - `HISTORY_INTERVAL` limits how many snapshots are written to disk.
 
+Viewer, last frame of that run (1.82 million visible faces): the VTK 3D panel builds a new
+frame in about 1.4 s and re-renders a rotation in about 60 ms; the matplotlib 3D view needed
+about 21 s per frame and 12.7 s per rotation.
+
 ## Known limitations
 
 - The consistent capacity matrix causes some non-physical over/undershoot of temperature
@@ -239,8 +251,9 @@ What makes this possible:
   support below them; they are simulated as floating material.
 - The mesh is a structured voxel grid of equal boxes: each extruded line is approximated by
   whole cells, and curved or thin features are as coarse as the element size.
-- The matplotlib 3D view gets slow above about 100 000 visible faces; for large prints lower
-  `--subdiv`, export single frames with `--png`, or look at earlier frames.
+- The matplotlib 3D fallback gets slow above about 100 000 visible faces; install PyVista
+  for large prints. In the VTK view all faces of a frame are drawn, including the inside of
+  sparse infill, so a new frame of a large part still takes about a second.
 - G-code support is limited to what slicers commonly emit: arcs only in the XY plane,
   G28/G29 and other commands are ignored, heating times (M109) and acceleration are not
   modelled, and `.bgcode` is not read.

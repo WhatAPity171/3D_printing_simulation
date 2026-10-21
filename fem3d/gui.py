@@ -59,6 +59,7 @@ class ViewerWindow(tk.Toplevel):
         fig = Figure(figsize=(13, 6.2))
         self.canvas = FigureCanvasTkAgg(fig, master=self)
         self.view = TemperatureView(hist, fig=fig)
+        self.view.connect_mouse()
 
         controls = ttk.Frame(self, padding=(8, 4))
         controls.pack(side=tk.BOTTOM, fill=tk.X)
@@ -139,6 +140,7 @@ class ViewerWindow(tk.Toplevel):
     def close(self) -> None:
         if self._play_job:
             self.after_cancel(self._play_job)
+        self.view.close()
         self.destroy()
 
 
