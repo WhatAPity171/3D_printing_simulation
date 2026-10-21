@@ -38,14 +38,14 @@ import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
-from gauss_legendre import GaussLegendreParams
-from mes_classes_3D import FACE_NEIGHBOR, FACE_NODES, GlobalData, Grid, Surface
+from .gauss_legendre import GaussLegendreParams
+from .mes_classes_3d import FACE_NEIGHBOR, FACE_NODES, GlobalData, Grid, Surface
 
 # opposite face for each face index (bottom<->top, right<->left, front<->back)
 _OPPOSITE = np.array([2, 3, 0, 1, 5, 4])
 _FACE_NODES = np.array(FACE_NODES)
 _FACE_NEIGHBOR = np.array(FACE_NEIGHBOR)
-_HEX_OFFSETS = np.array(  # (dix, diy, diz) of the 8 HEX8 nodes, local order as in mes_classes_3D
+_HEX_OFFSETS = np.array(  # (dix, diy, diz) of the 8 HEX8 nodes, local order as in mes_classes_3d
     [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
 )
 

@@ -6,7 +6,7 @@ import math
 import tempfile
 from pathlib import Path
 
-from g_code_translation import ARC_CHORD_TOL_MM, ARC_MAX_SEG_MM, GCodeTranslation
+from fem3d.g_code_translation import ARC_CHORD_TOL_MM, ARC_MAX_SEG_MM, GCodeTranslation
 
 
 def _parse(text: str) -> GCodeTranslation:

@@ -460,11 +460,10 @@ class GCodeTranslation:
         )
 
 
-BASE_DIR = Path(__file__).resolve().parent
-
-
 if __name__ == "__main__":
-    path = BASE_DIR / "test_square_prusa.gcode"
+    from .paths import DEFAULT_GCODE
+
+    path = DEFAULT_GCODE
     gct = GCodeTranslation(path)
     print(gct.summary())
     print()

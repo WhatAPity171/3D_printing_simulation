@@ -5,17 +5,14 @@ from pathlib import Path
 
 import numpy as np
 
-from g_code_translation import GCodeTranslation, ProcessStep, ToolpathSegment
-from mes_classes_3D import ElemUniv, GlobalData, Grid
-from simulation_history import SimulationHistory
-from sparse_thermal import SparseThermalModel
+from .g_code_translation import GCodeTranslation, ProcessStep, ToolpathSegment
+from .mes_classes_3d import ElemUniv, GlobalData, Grid
+from .paths import DEFAULT_GCODE, DEFAULT_SETTINGS, RESULTS_DIR, find_gcode
+from .simulation_history import SimulationHistory
+from .sparse_thermal import SparseThermalModel
 
-_BASE_DIR = Path(__file__).resolve().parent
-_SETTINGS_FILE = "simulation_settings.txt"
-_SETTINGS_PATH = _BASE_DIR / _SETTINGS_FILE
-_GCODE_FILE = "test_square_prusa.gcode"
-_GCODE_PATH = _BASE_DIR / _GCODE_FILE
-_HISTORY_PATH = _BASE_DIR / "results" / "simulation_history.npz"
+_SETTINGS_PATH = DEFAULT_SETTINGS
+_GCODE_PATH = DEFAULT_GCODE
 
 _MIN_THERMAL_DT_S = 1e-6
 
@@ -139,9 +136,12 @@ def activate_from_step(model: SparseThermalModel, step: ProcessStep) -> tuple[in
 def full_simulation(
     gcode_file: str | Path | None = None,
     settings_path: Path | None = None,
-    history_path: Path | None = _HISTORY_PATH,
+    history_path: Path | str | None = "auto",
 ):
-    gcode_path = Path(gcode_file) if gcode_file else _GCODE_PATH
+    """history_path: "auto" = output/results/<G-code name>.npz, None = keep the history in memory only."""
+    gcode_path = find_gcode(gcode_file) if gcode_file else _GCODE_PATH
+    if history_path == "auto":
+        history_path = RESULTS_DIR / f"{gcode_path.stem}.npz"
 
     grid = Grid()  # metadata only: cells/nodes are created lazily by the model
     glob = GlobalData(2)
@@ -254,15 +254,15 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Thermal FEM simulation of the 3D printing process.")
-    parser.add_argument("gcode", nargs="?", type=Path, help="G-code file (default: test_square_prusa.gcode)")
-    parser.add_argument("--settings", type=Path, help="settings file (default: simulation_settings.txt)")
+    parser.add_argument("gcode", nargs="?", type=Path, help="G-code file, or a file name from gcode/ (default: test_square_prusa.gcode)")
+    parser.add_argument("--settings", type=Path, help="settings file (default: config/simulation_settings.txt)")
     parser.add_argument("--show", action="store_true", help="open the interactive temperature viewer")
     parser.add_argument("--gif", type=Path, help="save temperature animation (.gif / .mp4)")
     args = parser.parse_args()
 
     *_, history = full_simulation(args.gcode, settings_path=args.settings)
     if args.gif or args.show:
-        import visualization
+        from . import visualization
 
         if args.gif:
             print(f"Animation saved: {visualization.save_animation(history, args.gif)}")

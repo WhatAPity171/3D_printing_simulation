@@ -11,9 +11,9 @@ Each visible face is split into small sub-quads, each colored by T at its center
 The top-view panel uses Gouraud shading (per-vertex color interpolation).
 
 Usage:
-    python visualization.py results/simulation_history.npz            # interactive viewer
-    python visualization.py results/simulation_history.npz --gif out.gif
-    python visualization.py results/simulation_history.npz --png out.png --frame -1
+    python -m fem3d.visualization output/results/simulation_history.npz            # interactive viewer
+    python -m fem3d.visualization output/results/simulation_history.npz --gif output/renders/out.gif
+    python -m fem3d.visualization output/results/simulation_history.npz --png output/renders/out.png --frame -1
 """
 from __future__ import annotations
 
@@ -30,8 +30,8 @@ from matplotlib.ticker import MaxNLocator
 from matplotlib.tri import Triangulation
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 
-from mes_classes_3D import FACE_NEIGHBOR, FACE_NODES
-from simulation_history import SimulationHistory, Snapshot
+from .mes_classes_3d import FACE_NEIGHBOR, FACE_NODES
+from .simulation_history import SimulationHistory, Snapshot
 
 _FACE_NODES = np.array(FACE_NODES)
 _TOP_FACE = 2

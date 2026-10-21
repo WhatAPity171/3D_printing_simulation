@@ -1,5 +1,10 @@
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repository root, for the fem3d package
+
 from read_data_3D import reading_data
-from mes_classes_3D import *
+from fem3d.mes_classes_3d import *
 import numpy as np
 from pathlib import Path
 
