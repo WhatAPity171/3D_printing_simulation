@@ -529,6 +529,24 @@ Punkty wejścia programu:
 
 Historia zapisywana przez wersję wierszowoleceniową domyślnie trafia, tak jak w interfejsie graficznym, do pliku `output/results/<nazwa pliku G-code>.npz`. Dodano także opis programu w języku angielskim (`README.md`).
 
+### 10.4. Sterowanie prędkością odtwarzania (commit `18a84b1`)
+
+**Problem.** Przeglądarka wyników odtwarzała kolejne stany ze stałą przerwą 400 ms, do której dochodził czas rysowania klatki (dla dużej części z rendererem VTK ok. 1,4 s), co dawało ok. jednej klatki na sekundę. Odtworzenie wyniku 5000 s przypadku głównego (468 stanów) trwało kilka minut, a eksport GIF zawsze obejmował wszystkie 468 klatek.
+
+**Wprowadzone zmiany.** W pliku `fem3d/visualization.py` dodano zegar odtwarzania, który odtwarza wynik z prędkością będącą wielokrotnością rzeczywistego czasu wydruku: 10×, 30×, 60×, 120×, 300×, 600×, 1200× lub „każda klatka" (tak szybko, jak pozwala rysowanie). Wyświetlany jest ostatni stan, którego czas symulacji został osiągnięty po upływie czasu rzeczywistego pomnożonego przez prędkość; gdy rysowanie jest wolniejsze od zadanego tempa, klatki są pomijane. Domyślnie wybierana jest ta z dostępnych prędkości, przy której odtworzenie całego wyniku trwa najbliżej 30 s. Prędkość ustawia się w interfejsie graficznym (pole z szacowanym czasem odtwarzania), klawiszami +/− w przeglądarce matplotlib oraz parametrem `--speed` w wierszu poleceń. Eksport animacji próbkuje stany z wybraną prędkością przy co najwyżej 10 klatkach na sekundę; przy małych prędkościach liczba klatek na sekundę jest obniżana, tak aby zachować tempo bez powtarzania stanów. Funkcja `save_animation()` przyjmuje listę klatek. Dodano testy `tests/test_playback.py` (łącznie 11 testów zakończonych powodzeniem).
+
+**Pomiary** (wynik 5000 s przypadku głównego, 468 stanów co 10 s czasu wydruku). Domyślna prędkość wynosi 120×, co daje ok. 42 s odtwarzania całego wyniku. W interfejsie graficznym przy 600× całe 5000 s odtworzono w 10,5 s, rysując 13 klatek (pozostałe pominięto); przy 60× odtworzono 701 s wydruku w 12,2 s, tj. z prędkością 57× – różnica wynika z czasu rysowania pierwszej klatki.
+
+| Prędkość | Klatki GIF | Klatki na sekundę | Długość animacji |
+|---|---|---|---|
+| każda klatka | 468 | 10 | 46,8 s |
+| 10× | 454 | 0,94 | 484 s (zakładane 499 s) |
+| 60× | 454 | 5,63 | 80,6 s (zakładane 83,2 s) |
+| 120× | 417 | 10 | 41,7 s |
+| 300× | 168 | 10 | 16,8 s |
+| 600× | 85 | 10 | 8,5 s |
+| 1200× | 43 | 10 | 4,3 s |
+
 ---
 
 ## 11. Znane ograniczenia modelu i dalsze kierunki prac
