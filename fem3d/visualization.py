@@ -18,6 +18,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import bisect
+import time
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -353,8 +355,65 @@ class TemperatureView:
         ax.set_title("Top view (Gouraud interpolation)", fontsize=10)
 
 
-def show_interactive(hist: SimulationHistory, start: int = -1, **view_kw) -> None:
-    """Viewer with a time slider; ←/→ step, space plays/pauses."""
+# playback speeds, as multiples of the real print time; None = show every frame as fast as it renders
+PLAYBACK_SPEEDS = (None, 10, 30, 60, 120, 300, 600, 1200)
+
+
+def speed_label(speed: float | None) -> str:
+    return "every frame" if speed is None else f"{speed:g}× print speed"
+
+
+def default_speed(hist: SimulationHistory, seconds: float = 30.0) -> float:
+    """The listed speed that plays the whole run in roughly `seconds`."""
+    total = hist.snapshots[-1].time - hist.snapshots[0].time
+    speeds = [s for s in PLAYBACK_SPEEDS if s is not None]
+    return min(speeds, key=lambda s: abs(np.log(max(total, 1e-9) / s / seconds)))
+
+
+class Playback:
+    """
+    Real-time playback clock: the frame to show is the first snapshot whose simulated time has
+    been reached at `speed` × wall-clock time. Frames are skipped when drawing is slower than that.
+    """
+
+    def __init__(self, hist: SimulationHistory):
+        self.times = [s.time for s in hist.snapshots]
+        self.speed: float | None = default_speed(hist)
+        self._t0 = self._w0 = 0.0
+
+    def start(self, idx: int) -> None:
+        self._t0, self._w0 = self.times[idx], time.perf_counter()
+
+    def next_frame(self, idx: int) -> int:
+        """Frame to show now (may equal idx when it is too early for the next one)."""
+        if self.speed is None:
+            return min(idx + 1, len(self.times) - 1)
+        target = self._t0 + self.speed * (time.perf_counter() - self._w0)
+        return min(max(bisect.bisect_right(self.times, target) - 1, idx), len(self.times) - 1)
+
+    def export_fps(self, max_fps: float = 10.0) -> float:
+        """Animation frame rate that keeps this speed without repeating snapshots (slow speeds -> lower fps)."""
+        if self.speed is None or len(self.times) < 2:
+            return max_fps
+        dt = float(np.median(np.diff(self.times)))  # simulated seconds between snapshots
+        return max(0.5, min(max_fps, self.speed / dt))
+
+    def frames_for_export(self, fps: float) -> list[int]:
+        """Frame indices for an animation at `fps` that plays at this speed (all frames for "every frame")."""
+        if self.speed is None:
+            return list(range(len(self.times)))
+        step = self.speed / fps  # simulated seconds per animation frame
+        targets = np.arange(self.times[0], self.times[-1] + step, step)
+        idx = np.searchsorted(self.times, targets, side="right") - 1
+        return sorted(set(np.clip(idx, 0, len(self.times) - 1).tolist()) | {len(self.times) - 1})
+
+    def duration_text(self) -> str:
+        total = self.times[-1] - self.times[0]
+        return f"whole run ≈ {total / self.speed:.0f} s" if self.speed else ""
+
+
+def show_interactive(hist: SimulationHistory, start: int = -1, speed: float | None = None, **view_kw) -> None:
+    """Viewer with a time slider; ←/→ step, space plays/pauses, +/− changes the playback speed."""
     from matplotlib.widgets import Slider
 
     view = TemperatureView(hist, **view_kw)
@@ -364,24 +423,54 @@ def show_interactive(hist: SimulationHistory, start: int = -1, **view_kw) -> Non
     slider = Slider(s_ax, "step", 1, n, valinit=(start % n) + 1, valstep=1)
     slider.on_changed(lambda v: (view.draw(int(v) - 1), view.fig.canvas.draw_idle()))
 
-    timer = view.fig.canvas.new_timer(interval=400)
+    player = Playback(hist)
+    if speed is not None:
+        player.speed = speed
+    info = view.fig.text(0.80, 0.045, "", fontsize=8, color="0.3")
+
+    def show_speed():
+        info.set_text(f"{speed_label(player.speed)} (+/−)  {player.duration_text()}")
+        view.fig.canvas.draw_idle()
+
+    timer = view.fig.canvas.new_timer(interval=30)
+    playing = {"on": False}
 
     def tick():
-        slider.set_val(slider.val % n + 1)
+        i = int(slider.val) - 1
+        if i >= n - 1:
+            playing["on"] = False
+            timer.stop()
+            return
+        j = player.next_frame(i)
+        if j != i:
+            slider.set_val(j + 1)
+            view.fig.canvas.draw()  # draw now, so slow frames make the clock skip ahead
 
     timer.add_callback(tick)
-    playing = {"on": False}
 
     def on_key(event):
         if event.key == "right":
             slider.set_val(min(n, slider.val + 1))
         elif event.key == "left":
             slider.set_val(max(1, slider.val - 1))
+        elif event.key in ("+", "-", "="):
+            k = PLAYBACK_SPEEDS.index(player.speed)
+            k = min(k + 1, len(PLAYBACK_SPEEDS) - 1) if event.key in ("+", "=") else max(k - 1, 0)
+            player.speed = PLAYBACK_SPEEDS[k]
+            player.start(int(slider.val) - 1)
+            show_speed()
         elif event.key == " ":
             playing["on"] = not playing["on"]
-            (timer.start if playing["on"] else timer.stop)()
+            if playing["on"]:
+                if int(slider.val) >= n:
+                    slider.set_val(1)
+                player.start(int(slider.val) - 1)
+                timer.start()
+            else:
+                timer.stop()
 
     view.fig.canvas.mpl_connect("key_press_event", on_key)
+    show_speed()
     view.connect_mouse()
     view.draw(int(slider.val) - 1)
     plt.show()
@@ -405,13 +494,15 @@ def save_snapshot(hist: SimulationHistory, path: str | Path, frame: int = -1, dp
     return path
 
 
-def save_animation(hist: SimulationHistory, path: str | Path, fps: float = 3.0, dpi: int = 90, **view_kw) -> Path:
-    """GIF (Pillow) or MP4 (needs ffmpeg) depending on the extension."""
+def save_animation(hist: SimulationHistory, path: str | Path, fps: float = 3.0, dpi: int = 90,
+                   frames: list[int] | None = None, **view_kw) -> Path:
+    """GIF (Pillow) or MP4 (needs ffmpeg) depending on the extension; `frames` = snapshot indices (default all)."""
     view = TemperatureView(hist, fig=_offscreen_figure(), **view_kw)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     writer = animation.FFMpegWriter(fps=fps) if path.suffix.lower() == ".mp4" else animation.PillowWriter(fps=fps)
-    anim = animation.FuncAnimation(view.fig, view.draw, frames=len(hist), repeat=False)
+    anim = animation.FuncAnimation(view.fig, view.draw, frames=frames if frames is not None else len(hist),
+                                   repeat=False, cache_frame_data=False)
     anim.save(path, writer=writer, dpi=dpi)
     view.close()
     return path
@@ -423,7 +514,11 @@ def _main() -> None:
     p.add_argument("--gif", type=Path, help="save animation (.gif or .mp4) instead of opening the viewer")
     p.add_argument("--png", type=Path, help="save a single frame instead of opening the viewer")
     p.add_argument("--frame", type=int, default=-1, help="frame for --png / start frame for the viewer")
-    p.add_argument("--fps", type=float, default=3.0)
+    p.add_argument("--fps", type=float, default=None,
+                   help="animation frame rate (default: up to 10 matching --speed, else 3)")
+    p.add_argument("--speed", type=float, default=None,
+                   help="playback speed in × real print time (viewer start speed; with --gif: frames sampled at "
+                        "this speed, skipping snapshots)")
     p.add_argument("--subdiv", type=int, default=8, help="sub-quads per longest element edge")
     p.add_argument("--cmap", default="turbo", help="matplotlib colormap (default: turbo without its near-black end)")
     p.add_argument("--gamma", type=float, default=0.5,
@@ -441,9 +536,15 @@ def _main() -> None:
     if args.png:
         print(f"Saved: {save_snapshot(hist, args.png, frame=args.frame, **kw)}")
     if args.gif:
-        print(f"Saved: {save_animation(hist, args.gif, fps=args.fps, **kw)}")
+        fps, frames = args.fps or 3.0, None
+        if args.speed:
+            player = Playback(hist)
+            player.speed = args.speed
+            fps = args.fps or player.export_fps()
+            frames = player.frames_for_export(fps)
+        print(f"Saved: {save_animation(hist, args.gif, fps=fps, frames=frames, **kw)}")
     if not (args.png or args.gif):
-        show_interactive(hist, start=args.frame, **kw)
+        show_interactive(hist, start=args.frame, speed=args.speed, **kw)
 
 
 if __name__ == "__main__":

@@ -136,7 +136,13 @@ python -m fem3d.visualization output/results/test_square_prusa.npz
 ```
 
 Without `--png` or `--gif` it opens an interactive window: a 3D view of the printed part
-and a top view, with a step slider. Left/right arrows step, space plays/pauses.
+and a top view, with a step slider. Left/right arrows step, space plays/pauses, `+`/`-` change
+the playback speed.
+
+Playback runs at a multiple of the real print time (10× … 1200×, or every frame as fast as it
+draws). The default is chosen so the whole run takes about 30 s. When drawing a frame takes
+longer than the chosen speed allows, frames are skipped to keep the pace. The GUI viewer has
+the same choice in its *Speed* box, and its *Save GIF…* exports at that speed.
 
 The 3D panel is rendered by VTK on the GPU (PyVista): the visible element faces form one
 surface whose points are the FEM nodes, so the nodal temperatures are interpolated across
@@ -149,7 +155,8 @@ face and interpolates with the HEX8 face shape functions, but is slow for large 
 | `--png FILE` | | save one frame instead of opening the viewer |
 | `--gif FILE` | | save an animation (`.gif` or `.mp4`) instead of opening the viewer |
 | `--frame N` | `-1` | frame for `--png`, start frame for the viewer (negative counts from the end) |
-| `--fps F` | `3` | animation frame rate |
+| `--speed X` | auto (~30 s per run) | playback speed in × real print time; with `--gif`, snapshots are sampled at this speed |
+| `--fps F` | up to 10 with `--speed`, else 3 | animation frame rate |
 | `--cmap NAME` | `turbo` | matplotlib colormap (`turbo` without its near-black end) |
 | `--gamma G` | `0.5` | colour scale exponent; < 1 gives more colour range to low temperatures, 1 = linear |
 | `--t-range TMIN TMAX` | whole-run min/max | fixed colour scale in °C |

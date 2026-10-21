@@ -26,7 +26,14 @@ from matplotlib.figure import Figure  # noqa: E402
 from .full_simulation import full_simulation  # noqa: E402
 from .paths import DEFAULT_GCODE, DEFAULT_SETTINGS, RENDERS_DIR, RESULTS_DIR  # noqa: E402
 from .simulation_history import SimulationHistory  # noqa: E402
-from .visualization import TemperatureView, save_animation, save_snapshot  # noqa: E402
+from .visualization import (  # noqa: E402
+    PLAYBACK_SPEEDS,
+    Playback,
+    TemperatureView,
+    save_animation,
+    save_snapshot,
+    speed_label,
+)
 _STEP_RE = re.compile(r"^--- step (\d+)/(\d+)")
 
 
@@ -74,6 +81,18 @@ class ViewerWindow(tk.Toplevel):
         self.step_lbl = ttk.Label(controls, width=12)
         self.step_lbl.pack(side=tk.LEFT)
 
+        # playback speed relative to the real print time; slow-to-draw frames are skipped
+        self.player = Playback(hist)
+        ttk.Label(controls, text="Speed:").pack(side=tk.LEFT, padx=(10, 2))
+        self.speed_box = ttk.Combobox(controls, state="readonly", width=17,
+                                      values=[speed_label(s) for s in PLAYBACK_SPEEDS])
+        self.speed_box.current(PLAYBACK_SPEEDS.index(self.player.speed))
+        self.speed_box.bind("<<ComboboxSelected>>", lambda e: self._set_speed())
+        self.speed_box.pack(side=tk.LEFT)
+        self.speed_lbl = ttk.Label(controls, width=18, foreground="gray30")
+        self.speed_lbl.pack(side=tk.LEFT, padx=(4, 0))
+        self.speed_lbl.config(text=self.player.duration_text())
+
         ttk.Button(controls, text="Save PNG…", command=self.save_png).pack(side=tk.LEFT, padx=(10, 0))
         ttk.Button(controls, text="Save GIF…", command=self.save_gif).pack(side=tk.LEFT, padx=(4, 0))
 
@@ -88,7 +107,7 @@ class ViewerWindow(tk.Toplevel):
         self.idx = -1
         self.goto(self.n - 1)
 
-    def goto(self, idx: int) -> None:
+    def goto(self, idx: int, now: bool = False) -> None:
         idx = max(0, min(self.n - 1, idx))
         if idx == self.idx:
             return
@@ -96,7 +115,17 @@ class ViewerWindow(tk.Toplevel):
         self.slider.set(idx + 1)
         self.step_lbl.config(text=f"step {idx + 1}/{self.n}")
         self.view.draw(idx)
-        self.canvas.draw_idle()
+        if now:
+            self.canvas.draw()  # during playback: draw before the next tick, so the clock can skip ahead
+        else:
+            self.canvas.draw_idle()
+        if self._play_job and not now:  # moved by hand while playing: continue from here
+            self.player.start(idx)
+
+    def _set_speed(self) -> None:
+        self.player.speed = PLAYBACK_SPEEDS[self.speed_box.current()]
+        self.speed_lbl.config(text=self.player.duration_text())
+        self.player.start(max(self.idx, 0))
 
     def toggle_play(self) -> None:
         if self._play_job:
@@ -107,15 +136,18 @@ class ViewerWindow(tk.Toplevel):
         if self.idx >= self.n - 1:
             self.goto(0)
         self.play_btn.config(text="⏸ Pause")
-        self._tick()
+        self.player.start(self.idx)
+        self._play_job = self.after(1, self._tick)
 
     def _tick(self) -> None:
         if self.idx >= self.n - 1:
             self._play_job = None
             self.play_btn.config(text="▶ Play")
             return
-        self.goto(self.idx + 1)
-        self._play_job = self.after(400, self._tick)
+        nxt = self.player.next_frame(self.idx)
+        if nxt != self.idx:
+            self.goto(nxt, now=True)
+        self._play_job = self.after(15, self._tick)
 
     def save_png(self) -> None:
         path = filedialog.asksaveasfilename(parent=self, defaultextension=".png", initialdir=RENDERS_DIR,
@@ -131,7 +163,8 @@ class ViewerWindow(tk.Toplevel):
         self.config(cursor="watch")
         self.update_idletasks()
         try:
-            save_animation(self.hist, path)
+            fps = self.player.export_fps()
+            save_animation(self.hist, path, fps=fps, frames=self.player.frames_for_export(fps))
         except Exception as exc:  # e.g. ffmpeg missing for .mp4
             messagebox.showerror("Save failed", str(exc), parent=self)
         finally:
