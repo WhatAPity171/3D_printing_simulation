@@ -5,17 +5,14 @@ from pathlib import Path
 
 import numpy as np
 
-from g_code_translation import GCodeTranslation, ProcessStep, ToolpathSegment
-from mes_classes_3D import ElemUniv, GlobalData, Grid
-from simulation_history import SimulationHistory
-from sparse_thermal import SparseThermalModel
+from .g_code_translation import GCodeTranslation, ProcessStep, ToolpathSegment
+from .mes_classes_3d import ElemUniv, GlobalData, Grid
+from .paths import DEFAULT_GCODE, DEFAULT_SETTINGS, RESULTS_DIR, find_gcode
+from .simulation_history import SimulationHistory
+from .sparse_thermal import SparseThermalModel
 
-_BASE_DIR = Path(__file__).resolve().parent
-_SETTINGS_FILE = "simulation_settings.txt"
-_SETTINGS_PATH = _BASE_DIR / _SETTINGS_FILE
-_GCODE_FILE = "test_square_prusa.gcode"
-_GCODE_PATH = _BASE_DIR / _GCODE_FILE
-_HISTORY_PATH = _BASE_DIR / "results" / "simulation_history.npz"
+_SETTINGS_PATH = DEFAULT_SETTINGS
+_GCODE_PATH = DEFAULT_GCODE
 
 _MIN_THERMAL_DT_S = 1e-6
 
@@ -25,6 +22,7 @@ _T_BED = 60.0
 _HISTORY_INTERVAL = 0.0  # s between saved snapshots (0 = every thermal step)
 _SOLVER_DEVICE = "auto"  # cpu / gpu / auto (GPU via CuPy when available)
 _MERGE_TRAVEL = False  # batch travel moves into neighboring extrusion steps
+_CHECKPOINT_INTERVAL = 300.0  # wall-clock s between history checkpoints (0 = only at the end)
 
 
 def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = None) -> None:
@@ -32,12 +30,13 @@ def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = Non
     Load mesh geometry + material + process params from simulation_settings.txt.
     Material is written in SI (W/m·K, W/m²·K, kg/m³) and converted to mm units.
     """
-    global _T_EXTRUDE, _T_BED, _HISTORY_INTERVAL, _SOLVER_DEVICE, _MERGE_TRAVEL
+    global _T_EXTRUDE, _T_BED, _HISTORY_INTERVAL, _SOLVER_DEVICE, _MERGE_TRAVEL, _CHECKPOINT_INTERVAL
     path = settings_path or _SETTINGS_PATH
     # optional keys: don't keep values from a previous settings file
     _HISTORY_INTERVAL = 0.0
     _SOLVER_DEVICE = "auto"
     _MERGE_TRAVEL = False
+    _CHECKPOINT_INTERVAL = 300.0
     npc = glob.npc
 
     with open(path, "r", encoding="utf-8") as file:
@@ -87,6 +86,8 @@ def read_settings(grid: Grid, glob: GlobalData, settings_path: Path | None = Non
                 _SOLVER_DEVICE = raw.lower()
             elif key == "MERGE_TRAVEL":
                 _MERGE_TRAVEL = raw.lower() in ("1", "true", "yes", "on")
+            elif key == "CHECKPOINT_INTERVAL":
+                _CHECKPOINT_INTERVAL = float(raw)
 
     # +1e-9: 82.6 / 0.2 == 412.99999999999994 would otherwise drop the last layer
     if grid.width_x > 0 and grid.full_width_x > 0:
@@ -135,9 +136,12 @@ def activate_from_step(model: SparseThermalModel, step: ProcessStep) -> tuple[in
 def full_simulation(
     gcode_file: str | Path | None = None,
     settings_path: Path | None = None,
-    history_path: Path | None = _HISTORY_PATH,
+    history_path: Path | str | None = "auto",
 ):
-    gcode_path = Path(gcode_file) if gcode_file else _GCODE_PATH
+    """history_path: "auto" = output/results/<G-code name>.npz, None = keep the history in memory only."""
+    gcode_path = find_gcode(gcode_file) if gcode_file else _GCODE_PATH
+    if history_path == "auto":
+        history_path = RESULTS_DIR / f"{gcode_path.stem}.npz"
 
     grid = Grid()  # metadata only: cells/nodes are created lazily by the model
     glob = GlobalData(2)
@@ -172,6 +176,7 @@ def full_simulation(
     history = SimulationHistory(t_ambient, _T_EXTRUDE, _T_BED, stream_to=history_path)
     last_record = -np.inf
     wall_start = time.perf_counter()
+    last_checkpoint = wall_start
 
     sim_time = 0.0
     for idx, step in enumerate(steps, start=1):
@@ -215,6 +220,11 @@ def full_simulation(
             last = step.segments[-1]
             history.record(sim_time, model, step.kind, nozzle=(last.x1, last.y1, last.z1))
             last_record = sim_time
+            # periodically make the streamed history loadable, so a crash keeps the results so far
+            now = time.perf_counter()
+            if _CHECKPOINT_INTERVAL > 0 and now - last_checkpoint >= _CHECKPOINT_INTERVAL and history.checkpoint():
+                last_checkpoint = now
+                print(f"  history checkpoint: {len(history)} snapshots up to t={sim_time:.1f} s")
 
         line = f"  sim_t={sim_time:.2f} s, nodes={model.n_nodes}, "
         if len(newly):
@@ -244,15 +254,15 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="Thermal FEM simulation of the 3D printing process.")
-    parser.add_argument("gcode", nargs="?", type=Path, help="G-code file (default: test_square_prusa.gcode)")
-    parser.add_argument("--settings", type=Path, help="settings file (default: simulation_settings.txt)")
+    parser.add_argument("gcode", nargs="?", type=Path, help="G-code file, or a file name from gcode/ (default: test_square_prusa.gcode)")
+    parser.add_argument("--settings", type=Path, help="settings file (default: config/simulation_settings.txt)")
     parser.add_argument("--show", action="store_true", help="open the interactive temperature viewer")
     parser.add_argument("--gif", type=Path, help="save temperature animation (.gif / .mp4)")
     args = parser.parse_args()
 
     *_, history = full_simulation(args.gcode, settings_path=args.settings)
     if args.gif or args.show:
-        import visualization
+        from . import visualization
 
         if args.gif:
             print(f"Animation saved: {visualization.save_animation(history, args.gif)}")

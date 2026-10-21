@@ -1,0 +1,35 @@
+# Settings for gcode/test_square_prusa.gcode: coarse 5 mm elements, small domain.
+# Run: python -m fem3d.full_simulation test_square_prusa.gcode --settings config/test_square_settings.txt
+
+# width of singular finite element on each axis (mm)
+XWIDTH 5.0
+YWIDTH 5.0
+ZWIDTH 0.2
+
+# 3D printer dimentions (mm) — simulated domain, from bed origin (0,0,0)
+FULLX 40.0
+FULLY 40.0
+FULLZ 0.8
+
+# Material (SI — converted to mm-consistent units in read_settings)
+# W/(m*K)
+CONDUCTIVITY 0.25
+# W/(m^2*K)
+ALPHA 120
+# kg/m^3
+DENSITY 1240
+# J/(kg*K)
+SPECIFIC_HEAT 1800
+
+# Other
+
+# Celsius
+AMBIENT_TEMPERATURE 20
+EXTRUDE_TEMPERATURE 210
+BED_TEMPERATURE 60
+# for Gauss (2 by default)
+INTEGRATION_POINTS 2
+# seconds — target batch size for extrusion/travel process steps
+SIMULATION_TIME_STEP 1.0
+# seconds — hard stop (0 = run full G-code timeline)
+SIMULATION_TIME 1000

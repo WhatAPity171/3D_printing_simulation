@@ -1,6 +1,9 @@
+import sys
 from pathlib import Path
 
-from mes_classes_3D import Node, Element, Grid
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repository root, for the fem3d package
+
+from fem3d.mes_classes_3d import Node, Element, Grid
 
 
 class MeshGenerator:

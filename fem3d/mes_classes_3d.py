@@ -1,4 +1,4 @@
-from gauss_legendre import *
+from .gauss_legendre import *
 import numpy as np
 
 # Node numbering for the HEX8 element (locally ξ,η,ζ ∈ [-1,1]):

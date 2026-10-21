@@ -1,4 +1,4 @@
-from mes_classes_3D import *
+from fem3d.mes_classes_3d import *
 
 
 def reading_data(filename, data, g):

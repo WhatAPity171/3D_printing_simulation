@@ -22,10 +22,12 @@ Memory layout:
   H_fd, C_fd (free × bed nodes); bed rows are never needed;
 - (H + C/dt) is never formed for large systems on the CPU: CG applies H and C separately.
 
-GPU (optional, CuPy): for large systems H_ff and C_ff are uploaded each step, A = H + C/dt
-is formed on the GPU and CG runs there; everything is freed after the solve, because
-matrix sizes change every step and CuPy's memory pool would otherwise keep growing
-(on Windows the overflow spills into system RAM). Assembly stays on the CPU.
+GPU (optional, CuPy): once the system exceeds _GPU_MIN_UNKNOWNS, H_ff and C_ff move to the
+GPU for good (the CPU copies are dropped) and each step only uploads the small per-step
+deltas. The right-hand side and CG run on the GPU; A = H + C/dt is formed only when it
+fits in free VRAM, otherwise CG applies H and C separately. CuPy's memory pool is emptied
+after every step, because matrix sizes change each step and cached blocks would otherwise
+pile up (on Windows the overflow spills into system RAM).
 """
 from __future__ import annotations
 
@@ -36,14 +38,14 @@ import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
-from gauss_legendre import GaussLegendreParams
-from mes_classes_3D import FACE_NEIGHBOR, FACE_NODES, GlobalData, Grid, Surface
+from .gauss_legendre import GaussLegendreParams
+from .mes_classes_3d import FACE_NEIGHBOR, FACE_NODES, GlobalData, Grid, Surface
 
 # opposite face for each face index (bottom<->top, right<->left, front<->back)
 _OPPOSITE = np.array([2, 3, 0, 1, 5, 4])
 _FACE_NODES = np.array(FACE_NODES)
 _FACE_NEIGHBOR = np.array(FACE_NEIGHBOR)
-_HEX_OFFSETS = np.array(  # (dix, diy, diz) of the 8 HEX8 nodes, local order as in mes_classes_3D
+_HEX_OFFSETS = np.array(  # (dix, diy, diz) of the 8 HEX8 nodes, local order as in mes_classes_3d
     [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
 )
 
@@ -134,6 +136,20 @@ def _grow(m: sp.csr_matrix, shape: tuple[int, int]) -> sp.csr_matrix:
     return m
 
 
+def _grow_gpu(m, shape: tuple[int, int]):
+    """Pad a square cupyx CSR matrix with empty rows/columns (new nodes)."""
+    cp, csp, _ = gpu_modules()
+    extra = shape[0] - m.shape[0]
+    if extra <= 0:
+        return m
+    indptr = cp.concatenate([m.indptr, cp.full(extra, m.indptr[-1], dtype=m.indptr.dtype)])
+    return csp.csr_matrix((m.data, m.indices, indptr), shape=shape)
+
+
+def _gpu_nbytes(m) -> int:
+    return int(m.data.nbytes + m.indices.nbytes + m.indptr.nbytes)
+
+
 class SparseThermalModel:
     """Active part of a structured HEX8 grid with an incrementally assembled reduced system."""
 
@@ -173,6 +189,7 @@ class SparseThermalModel:
         if device == "gpu" and gpu_modules() is None:
             raise RuntimeError("SOLVER_DEVICE gpu requested, but CuPy / CUDA GPU is not available.")
         self.use_gpu = device != "cpu" and gpu_modules() is not None
+        self._gH = self._gC = None  # H_ff, C_ff on the GPU after the switch (CPU copies are dropped)
 
         # cumulative timings and CG iterations, for reporting
         self.stats = {"assemble_s": 0.0, "solve_s": 0.0, "cg_iters": 0, "last_iters": 0}
@@ -302,8 +319,16 @@ class SparseThermalModel:
         ff = ~rf & ~cf
         fd = ~rf & cf
         ri, ci = dof[r], dof[c]
-        self.H_ff = _grow(self.H_ff, (nf, nf)) + sp.csr_matrix((h[ff], (ri[ff], ci[ff])), shape=(nf, nf))
-        self.C_ff = _grow(self.C_ff, (nf, nf)) + sp.csr_matrix((cv[ff], (ri[ff], ci[ff])), shape=(nf, nf))
+        dH = sp.csr_matrix((h[ff], (ri[ff], ci[ff])), shape=(nf, nf))
+        dC = sp.csr_matrix((cv[ff], (ri[ff], ci[ff])), shape=(nf, nf))
+        if self._gH is not None:  # matrices live on the GPU: send only the deltas
+            cp, csp, _ = gpu_modules()
+            self._gH = _grow_gpu(self._gH, (nf, nf)) + csp.csr_matrix(dH)
+            self._gC = _grow_gpu(self._gC, (nf, nf)) + csp.csr_matrix(dC)
+            cp.get_default_memory_pool().free_all_blocks()
+        else:
+            self.H_ff = _grow(self.H_ff, (nf, nf)) + dH
+            self.C_ff = _grow(self.C_ff, (nf, nf)) + dC
         self.H_fd = _grow(self.H_fd, (nf, nd)) + sp.csr_matrix((h[fd], (ri[fd], ci[fd])), shape=(nf, nd))
         self.C_fd = _grow(self.C_fd, (nf, nd)) + sp.csr_matrix((cv[fd], (ri[fd], ci[fd])), shape=(nf, nd))
         self.stats["assemble_s"] += time.perf_counter() - t0
@@ -315,23 +340,27 @@ class SparseThermalModel:
         T = self.T.view
         free, fixed = self.free_nodes.view, self.fixed_nodes.view
         inv_dt = 1.0 / dt
+        n = len(free)
+        if self.use_gpu and self._gH is None and n >= _GPU_MIN_UNKNOWNS:
+            self._move_to_gpu()
 
         # (H_ff + C_ff/dt) x = C_ff/dt T0_f + P_f - H_fd T_bed + C_fd/dt (T0_d - T_bed)
         Tf0 = T[free]
-        rhs = (self.C_ff @ Tf0) * inv_dt + self.P_f.view
+        rest = self.P_f.view.copy()  # everything except the C_ff term (small, on the CPU)
         if len(fixed):
-            rhs -= self.H_fd @ np.full(len(fixed), self.t_bed)
-            rhs += (self.C_fd @ (T[fixed] - self.t_bed)) * inv_dt
+            rest -= self.H_fd @ np.full(len(fixed), self.t_bed)
+            rest += (self.C_fd @ (T[fixed] - self.t_bed)) * inv_dt
 
-        n = len(free)
         t0 = time.perf_counter()
         iters = 0
-        if n <= _DIRECT_SOLVE_MAX:
+        if self._gH is not None:
+            x, iters = self._cg_gpu(rest, Tf0, inv_dt)
+        elif n <= _DIRECT_SOLVE_MAX:
+            rhs = (self.C_ff @ Tf0) * inv_dt + rest
             x = spla.spsolve((self.H_ff + self.C_ff * inv_dt).tocsc(), rhs) if n else rhs
-        elif self.use_gpu and n >= _GPU_MIN_UNKNOWNS:
-            x, iters = self._cg_gpu(rhs, Tf0, inv_dt)
         else:
             H, C = self.H_ff, self.C_ff
+            rhs = (C @ Tf0) * inv_dt + rest
             count = [0]  # matvecs ~ iterations (a CG callback slows scipy down a lot)
 
             def matvec(v):
@@ -352,28 +381,50 @@ class SparseThermalModel:
         T[fixed] = self.t_bed
         return T
 
-    def _cg_gpu(self, rhs: np.ndarray, x0: np.ndarray, inv_dt: float) -> tuple[np.ndarray, int]:
+    def _move_to_gpu(self) -> None:
+        """Upload H_ff, C_ff once; from now on only deltas are sent and the CPU copies are freed."""
+        cp, csp, _ = gpu_modules()
+        self._gH = csp.csr_matrix(self.H_ff)
+        self._gC = csp.csr_matrix(self.C_ff)
+        self.H_ff = self.C_ff = None
+
+    def _cg_gpu(self, rest: np.ndarray, x0: np.ndarray, inv_dt: float) -> tuple[np.ndarray, int]:
         cp, csp, cla = gpu_modules()
-        gH = csp.csr_matrix(self.H_ff)
-        gC = csp.csr_matrix(self.C_ff)
-        gC.data *= inv_dt  # in place: no extra copy of C on the card
-        A = gH + gC
-        del gH, gC
-        M = csp.diags(1.0 / A.diagonal())
+        H, C = self._gH, self._gC
+        x0_g = cp.asarray(x0)
+        rhs = C @ x0_g
+        rhs *= inv_dt
+        rhs += cp.asarray(rest)
+        M = csp.diags(1.0 / (H.diagonal() + C.diagonal() * inv_dt))
+
+        # A = H + C/dt needs room for a scaled C and the sum; otherwise apply H and C separately
+        free_vram, _ = cp.cuda.runtime.memGetInfo()
+        A = H + C * inv_dt if free_vram > 2.5 * _gpu_nbytes(C) else None
         count = [0]
 
         def matvec(v):
             count[0] += 1
-            return A @ v
+            if A is not None:
+                return A @ v
+            y = C @ v
+            y *= inv_dt
+            y += H @ v
+            return y
 
-        op = cla.LinearOperator(A.shape, matvec=matvec, dtype=A.dtype)
-        x, info = cla.cg(op, cp.asarray(rhs), x0=cp.asarray(x0), rtol=_CG_RTOL, maxiter=5000, M=M)
+        op = cla.LinearOperator(H.shape, matvec=matvec, dtype=H.dtype)
+        x, info = cla.cg(op, rhs, x0=x0_g, rtol=_CG_RTOL, maxiter=5000, M=M)
         if info != 0:
-            raise RuntimeError(f"GPU CG did not converge (info={info}, n={A.shape[0]})")
+            raise RuntimeError(f"GPU CG did not converge (info={info}, n={H.shape[0]})")
         x = cp.asnumpy(x)
-        A = M = op = None  # release device arrays (A is also held by the matvec closure)
+        A = M = op = rhs = x0_g = None  # release device arrays (A is also held by the matvec closure)
         cp.get_default_memory_pool().free_all_blocks()
         return x, count[0]
+
+    def gpu_mb(self) -> float:
+        """Device memory held by the GPU copies of H_ff and C_ff, in MB."""
+        if self._gH is None:
+            return 0.0
+        return (_gpu_nbytes(self._gH) + _gpu_nbytes(self._gC)) / 1e6
 
     # --- export ---------------------------------------------------------------
     def nodes_of(self, elem_ids) -> np.ndarray:
@@ -382,7 +433,7 @@ class SparseThermalModel:
     def memory_mb(self) -> float:
         """Matrices + per-node/per-element arrays (allocated capacity), in MB."""
         mats = sum(m.data.nbytes + m.indices.nbytes + m.indptr.nbytes
-                   for m in (self.H_ff, self.C_ff, self.H_fd, self.C_fd))
+                   for m in (self.H_ff, self.C_ff, self.H_fd, self.C_fd) if m is not None)
         arrays = sum(g.nbytes for g in (self.elem_cells, self.elem_nodes, self.node_xyz, self.T, self.fixed,
                                         self.dof, self.free_nodes, self.fixed_nodes, self.P_f))
         return (mats + arrays) / 1e6

@@ -5,7 +5,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from g_code_translation import GCodeTranslation
+from fem3d.g_code_translation import GCodeTranslation
 
 # F600 = 10 mm/s: each 10 mm move takes 1 s, each 5 mm travel 0.5 s
 _GCODE = """G90

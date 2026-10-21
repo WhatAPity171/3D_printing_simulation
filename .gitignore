@@ -1,3 +1,7 @@
 __pycache__/
+.pytest_cache/
+.ruff_cache/
 printing_simulation.py
-results/
+# simulation histories (.npz + .T.f32, several GB) and logs
+output/results/
+*.tmp

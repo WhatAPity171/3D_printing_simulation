@@ -2,7 +2,8 @@
 Main window: choose a .gcode file (and settings), run the thermal FEM simulation
 in the background, then browse the temperature field in an embedded viewer.
 
-    python main.py
+    python main.py          (from the repository root)
+    python -m fem3d
 """
 from __future__ import annotations
 
@@ -22,12 +23,10 @@ matplotlib.use("TkAgg")
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 
-from full_simulation import full_simulation  # noqa: E402
-from simulation_history import SimulationHistory  # noqa: E402
-from visualization import TemperatureView, save_animation, save_snapshot  # noqa: E402
-
-BASE_DIR = Path(__file__).resolve().parent
-RESULTS_DIR = BASE_DIR / "results"
+from .full_simulation import full_simulation  # noqa: E402
+from .paths import DEFAULT_GCODE, DEFAULT_SETTINGS, RENDERS_DIR, RESULTS_DIR  # noqa: E402
+from .simulation_history import SimulationHistory  # noqa: E402
+from .visualization import TemperatureView, save_animation, save_snapshot  # noqa: E402
 _STEP_RE = re.compile(r"^--- step (\d+)/(\d+)")
 
 
@@ -118,13 +117,13 @@ class ViewerWindow(tk.Toplevel):
         self._play_job = self.after(400, self._tick)
 
     def save_png(self) -> None:
-        path = filedialog.asksaveasfilename(parent=self, defaultextension=".png", initialdir=RESULTS_DIR,
+        path = filedialog.asksaveasfilename(parent=self, defaultextension=".png", initialdir=RENDERS_DIR,
                                             filetypes=[("PNG image", "*.png")])
         if path:
             save_snapshot(self.hist, path, frame=self.idx)
 
     def save_gif(self) -> None:
-        path = filedialog.asksaveasfilename(parent=self, defaultextension=".gif", initialdir=RESULTS_DIR,
+        path = filedialog.asksaveasfilename(parent=self, defaultextension=".gif", initialdir=RENDERS_DIR,
                                             filetypes=[("GIF animation", "*.gif"), ("MP4 video (ffmpeg)", "*.mp4")])
         if not path:
             return
@@ -154,8 +153,8 @@ class MainWindow(tk.Tk):
         self.worker: threading.Thread | None = None
         self.history: SimulationHistory | None = None
 
-        self.gcode_var = tk.StringVar(value=str(BASE_DIR / "test_square_prusa.gcode"))
-        self.settings_var = tk.StringVar(value=str(BASE_DIR / "simulation_settings.txt"))
+        self.gcode_var = tk.StringVar(value=str(DEFAULT_GCODE))
+        self.settings_var = tk.StringVar(value=str(DEFAULT_SETTINGS))
         self.auto_open_var = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="Choose a G-code file and press Run.")
 
@@ -193,6 +192,8 @@ class MainWindow(tk.Tk):
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         self.log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
+        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+        RENDERS_DIR.mkdir(parents=True, exist_ok=True)
         self.after(100, self._poll_queue)
 
     # --- file pickers -------------------------------------------------------
@@ -293,7 +294,7 @@ class MainWindow(tk.Tk):
             return
         self.viz_btn.config(state=tk.NORMAL)
         self.status_var.set(f"Done: {len(history)} snapshots, t = {history.snapshots[-1].time:.2f} s "
-                            f"— saved to results/{Path(name).stem}.npz")
+                            f"— saved to output/results/{Path(name).stem}.npz")
         if self.auto_open_var.get():
             self.open_viewer(name)
 
