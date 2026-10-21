@@ -1,6 +1,6 @@
 # Optymalizacja obliczeń w symulacji cieplnej MES procesu druku 3D
 
-Niniejszy dokument opisuje kolejne etapy optymalizacji solvera cieplnego metody elementów skończonych (MES), modelującego nagrzewanie i stygnięcie materiału nakładanego warstwa po warstwie w procesie druku FDM. Dla każdego etapu przedstawiono zidentyfikowany problem, wprowadzone zmiany wraz z uzasadnieniem, sposób weryfikacji poprawności, wyniki pomiarów oraz wnioski i ograniczenia. W rozdziale 10 przyjęte rozwiązania porównano z oprogramowaniem komercyjnym i literaturą. Na końcu zamieszczono zbiorcze zestawienie wszystkich etapów.
+Niniejszy dokument opisuje kolejne etapy optymalizacji solvera cieplnego metody elementów skończonych (MES), modelującego nagrzewanie i stygnięcie materiału nakładanego warstwa po warstwie w procesie druku FDM. Dla każdego etapu przedstawiono zidentyfikowany problem, wprowadzone zmiany wraz z uzasadnieniem, sposób weryfikacji poprawności, wyniki pomiarów oraz wnioski i ograniczenia. W rozdziale 9 opisano zmiany niezwiązane z wydajnością, a w rozdziale 11 przyjęte rozwiązania porównano z oprogramowaniem komercyjnym i literaturą. Na końcu zamieszczono zbiorcze zestawienie wszystkich etapów.
 
 Wszystkie wartości oznaczone jako **szacunek** są oszacowaniami ekstrapolowanymi z pomiarów częściowych i nie stanowią wyników pomiaru. Pozostałe wartości liczbowe są wynikami pomiarów wykonanych na opisanym niżej stanowisku.
 
@@ -55,7 +55,7 @@ Konwekcja działa na ścianach elementów, które nie mają aktywnego sąsiada (
 
 Większość pomiarów porównawczych wykonano dla pierwszych 1000 s wydruku (parametr `SIMULATION_TIME 1000`), co pozwala na powtarzalne porównywanie wariantów w akceptowalnym czasie.
 
-**Przypadek pomocniczy** – plik `test_square_prusa.gcode`, obszar 40 × 40 × 0,8 mm, elementy 5 × 5 × 0,2 mm. Ze względu na mały rozmiar służy on do porównań z pierwotnym solverem gęstym.
+**Przypadek pomocniczy** – plik `gcode/test_square_prusa.gcode` (ustawienia `config/test_square_settings.txt`), obszar 40 × 40 × 0,8 mm, elementy 5 × 5 × 0,2 mm. Ze względu na mały rozmiar służy on do porównań z pierwotnym solverem gęstym.
 
 ---
 
@@ -95,7 +95,7 @@ Jak wykazano w etapie 0, rozmiar gęstego układu dla przypadku głównego jest 
 
 ### 3.2. Wprowadzone zmiany
 
-1. **Leniwe tworzenie elementów i węzłów.** Klasa `SparseThermalModel` (plik `sparse_thermal.py`) tworzy elementy i węzły dopiero w chwili aktywacji komórki siatki przez ścieżkę narzędzia. Numeracja odpowiada kolejności aktywacji, dzięki czemu zapotrzebowanie na pamięć zależy od ilości wydrukowanego materiału, a nie od objętości komory roboczej.
+1. **Leniwe tworzenie elementów i węzłów.** Klasa `SparseThermalModel` (plik `fem3d/sparse_thermal.py`) tworzy elementy i węzły dopiero w chwili aktywacji komórki siatki przez ścieżkę narzędzia. Numeracja odpowiada kolejności aktywacji, dzięki czemu zapotrzebowanie na pamięć zależy od ilości wydrukowanego materiału, a nie od objętości komory roboczej.
 2. **Jednokrotne obliczenie macierzy elementowych.** Wszystkie elementy są identycznymi prostopadłościanami, więc macierze elementowe przewodzenia $\mathbf{H}_e$, pojemności $\mathbf{C}_e$ oraz macierze i wektory konwekcji dla sześciu ścian obliczane są jednokrotnie (funkcja `box_element_matrices`).
 3. **Przyrostowa aktualizacja macierzy globalnych.** Ponieważ elementy są wyłącznie dodawane, globalne rzadkie macierze $\mathbf{H}$, $\mathbf{C}$ i wektor $\mathbf{P}$ nie są składane od nowa. W każdym kroku dodawany jest wkład nowych elementów, wkład konwekcyjny ich odsłoniętych ścian, a odejmowany jest wkład konwekcyjny tych ścian starszych elementów, które zostały przykryte nowym materiałem.
 4. **Eliminacja stopni swobody stołu.** Węzły stołu (warunek Dirichleta) są usuwane z układu równań. Po podziale węzłów na swobodne (indeks $f$) i zadane (indeks $d$) rozwiązywany jest układ zredukowany
@@ -160,7 +160,7 @@ Parser G-code ignorował polecenia ruchu po łuku G2/G3, które PrusaSlicer gene
 
 ### 4.3. Weryfikacja poprawności
 
-Dodano testy jednostkowe (`test_g_code_arcs.py`) obejmujące ćwiartki okręgu w obu kierunkach, pełny okrąg, ruch helikalny w trybie względnym oraz postać z promieniem R. Dla przypadku pomocniczego (niezawierającego łuków) wyniki oraz zapisana historia pozostały identyczne.
+Dodano testy jednostkowe (`tests/test_g_code_arcs.py`) obejmujące ćwiartki okręgu w obu kierunkach, pełny okrąg, ruch helikalny w trybie względnym oraz postać z promieniem R. Dla przypadku pomocniczego (niezawierającego łuków) wyniki oraz zapisana historia pozostały identyczne.
 
 ### 4.4. Pomiary
 
@@ -323,7 +323,7 @@ Jak wykazano w punkcie 5.5, liczba kroków cieplnych dla całego wydruku jest og
 
 ### 7.2. Wprowadzone zmiany
 
-Funkcja `iter_process_steps` (plik `g_code_translation.py`) otrzymała tryb `merge_travel`, w którym ruchy grupowane są wyłącznie według czasu: krok jest zamykany, gdy skumulowany czas ruchów osiągnie zadaną wartość $\Delta t$, niezależnie od ich rodzaju. Krótkie ruchy jałowe dołączają w ten sposób do sąsiedniego kroku ekstruzji. Krok zawierający co najmniej jeden ruch z ekstruzją traktowany jest jako krok ekstruzji, przy czym materiał nakładany jest wyłącznie przez ruchy z ekstruzją. Tryb włączany jest parametrem `MERGE_TRAVEL 1` w pliku ustawień. Dodano testy jednostkowe podziału na kroki z łączeniem i bez łączenia (`test_process_steps.py`).
+Funkcja `iter_process_steps` (plik `fem3d/g_code_translation.py`) otrzymała tryb `merge_travel`, w którym ruchy grupowane są wyłącznie według czasu: krok jest zamykany, gdy skumulowany czas ruchów osiągnie zadaną wartość $\Delta t$, niezależnie od ich rodzaju. Krótkie ruchy jałowe dołączają w ten sposób do sąsiedniego kroku ekstruzji. Krok zawierający co najmniej jeden ruch z ekstruzją traktowany jest jako krok ekstruzji, przy czym materiał nakładany jest wyłącznie przez ruchy z ekstruzją. Tryb włączany jest parametrem `MERGE_TRAVEL 1` w pliku ustawień `config/simulation_settings.txt`. Dodano testy jednostkowe podziału na kroki z łączeniem i bez łączenia (`tests/test_process_steps.py`).
 
 ### 7.3. Weryfikacja
 
@@ -363,9 +363,7 @@ Oszacowanie czasu obliczeń całego wydruku na GPU: ok. 4–5 h (szacunek).
 
 ---
 
-## 8. Etap 6: macierze na GPU między krokami, prawa strona na GPU
-
-> Etap ten stanowi kolejny krok prac. W chwili sporządzania dokumentu zmiany nie zostały jeszcze włączone do głównej gałęzi repozytorium (`main`), dlatego nie podano identyfikatora commitu.
+## 8. Etap 6: macierze na GPU między krokami, prawa strona na GPU (commit `2eca64b`)
 
 ### 8.1. Problem
 
@@ -373,7 +371,7 @@ Po etapie 4 w każdym kroku na GPU przesyłane były pełne macierze $\mathbf{H}
 
 ### 8.2. Wprowadzone zmiany
 
-Zmiany dotyczą pliku `sparse_thermal.py`:
+Zmiany dotyczą pliku `fem3d/sparse_thermal.py`:
 
 1. **Jednorazowe przesłanie macierzy.** Gdy liczba niewiadomych po raz pierwszy przekroczy 100 000, macierze $\mathbf{H}_{ff}$ i $\mathbf{C}_{ff}$ są przesyłane na GPU jednorazowo, a ich kopie w pamięci operacyjnej są usuwane.
 2. **Przyrostowa aktualizacja na GPU.** W kolejnych krokach na kartę przesyłane są jedynie przyrosty macierzy z danego kroku (wkład nowych elementów oraz ścian odsłoniętych i przykrytych), które są dodawane do macierzy już na GPU.
@@ -421,7 +419,63 @@ Utrzymywanie macierzy na GPU między krokami i przesyłanie jedynie przyrostów 
 
 ---
 
-## 9. Znane ograniczenia modelu i dalsze kierunki prac
+## 9. Zmiany niezwiązane z wydajnością
+
+Rozdział opisuje zmiany wprowadzone po etapie 6, które nie skracają czasu obliczeń, lecz zwiększają niezawodność długotrwałych obliczeń, czytelność wyników oraz przejrzystość kodu. Ze względu na ich charakter nie zostały one ujęte jako kolejne etapy optymalizacji.
+
+### 9.1. Okresowe punkty kontrolne historii (commit `b91a725`)
+
+**Problem.** W formacie v3 (etap 3) temperatury węzłowe są dopisywane do pliku `<nazwa>.T.f32` w trakcie obliczeń, natomiast plik metadanych `.npz` (geometria, czasy i zakresy temperatur poszczególnych stanów) zapisywany był dopiero po zakończeniu symulacji. Przerwanie procesu powodowało więc, że zapisane temperatury nie mogły zostać wczytane. Sytuacja taka wystąpiła podczas obliczeń pierwszych 5000 s przypadku głównego: proces został przerwany wskutek ponownego uruchomienia aplikacji, z której go uruchomiono, w chwili symulacji $t \approx 4435$ s. Na dysku pozostało 414 zapisanych stanów (556 458 415 wartości `float32`), lecz bez metadanych.
+
+**Odtworzenie danych.** Metadane odtworzono, powtarzając aktywację elementów (topologię) dla kolejnych kroków bez rozwiązywania układu równań. Poprawność odtworzenia potwierdzono dokładną zgodnością łącznej liczby wartości w pliku temperatur z liczbą wynikającą z odtworzonych liczb węzłów oraz temperaturą 60 °C na węzłach stołu we wszystkich stanach.
+
+**Wprowadzone zmiany.** Metoda `checkpoint()` klasy `SimulationHistory` (plik `fem3d/simulation_history.py`) opróżnia bufor pliku temperatur, wymusza jego zapis na dysk i zapisuje plik metadanych `.npz` dla wszystkich dotychczasowych stanów (bez kompresji, aby ograniczyć czas zapisu; końcowy zapis jest kompresowany). Każdy zapis pliku `.npz` odbywa się atomowo: najpierw do pliku tymczasowego, a następnie przez zamianę nazwy (`os.replace`), dzięki czemu przerwanie w trakcie zapisu nie pozostawia uszkodzonego pliku. Punkty kontrolne wykonywane są co `CHECKPOINT_INTERVAL` sekund czasu rzeczywistego (domyślnie 300 s; 0 oznacza zapis wyłącznie na końcu).
+
+**Weryfikacja.** Symulację celowo przerwano po wykonaniu trzech punktów kontrolnych; historia wczytała się poprawnie z 35 stanami do chwili $t$ = 370,7 s. Przy późniejszym, niezamierzonym przerwaniu obliczeń (wyłączenie komputera) zachowano 330 stanów do chwili $t$ = 3543 s.
+
+Po wprowadzeniu zmiany obliczenie pierwszych 5000 s przypadku głównego zostało wykonane w całości (1258 s, 468 stanów; punkt 11.4).
+
+### 9.2. Czytelność wizualizacji temperatury (commit `0f0560f`)
+
+**Problem.** Przy domyślnej mapie barw materiał ostygły do temperatury bliskiej otoczenia zlewał się z czarnym końcem skali, a liniowa skala barw przeznaczała większość kolorów na zakres wysokich temperatur, występujących jedynie w niewielkim otoczeniu dyszy.
+
+**Wprowadzone zmiany** (plik `fem3d/visualization.py`):
+
+1. Domyślna mapa barw `turbo` z pominiętym końcem bliskim czerni.
+2. Nieliniowa normalizacja skali barw `PowerNorm` z wykładnikiem $\gamma = 0{,}5$ (parametr `--gamma`; $\gamma = 1$ oznacza skalę liniową), która rozciąga zakres barw w obszarze niskich temperatur, gdzie znajduje się większość ostygłej części.
+3. Obcinanie temperatur do zakresu skali przed normalizacją, wykonywane jawnie; zastosowanie normalizacji z wbudowanym obcinaniem powodowało błędne podziałki na pasku skali barw.
+4. Cieniowanie ścian w widoku 3D zależne od ich orientacji, dzięki czemu ściany górne i boczne o tej samej temperaturze pozostają rozróżnialne.
+
+Zmiany dotyczą wyłącznie prezentacji wyników i nie wpływają na wartości temperatur.
+
+### 9.3. Reorganizacja struktury repozytorium (commit `f1f6dd8`)
+
+Kod symulacji przeniesiono z katalogu `FEM_simulation/3D/` do pakietu `fem3d/` z importami względnymi. Plik `MES_Classes_3D.py` zmieniono na `fem3d/mes_classes_3d.py`; importy odwoływały się wcześniej do nazwy pisanej małymi literami, co działało wyłącznie w systemach plików nierozróżniających wielkości liter. Nową strukturę przedstawia tabela:
+
+| Katalog / plik | Zawartość |
+|---|---|
+| `fem3d/` | Pakiet symulacji (`full_simulation.py`, `sparse_thermal.py`, `g_code_translation.py`, `simulation_history.py`, `visualization.py`, `mes_classes_3d.py`, `gui.py` – dawny `main.py`) |
+| `fem3d/paths.py` | Ścieżki katalogów projektu |
+| `config/` | Pliki ustawień: `simulation_settings.txt` oraz nowy `test_square_settings.txt` (elementy 5 mm dla przypadku pomocniczego) |
+| `gcode/` | Pliki wejściowe G-code |
+| `output/results/` | Wyniki symulacji (wyłączone z repozytorium) |
+| `output/renders/` | Wygenerowane obrazy |
+| `tests/` | Testy jednostkowe (pytest) |
+| `legacy/` | Kod dwuwymiarowy oraz pierwotny gęsty solver 3D (etap 0) |
+
+Punkty wejścia programu:
+
+| Polecenie | Funkcja |
+|---|---|
+| `python main.py` lub `python -m fem3d` | Interfejs graficzny |
+| `python -m fem3d.full_simulation` | Symulacja z wiersza poleceń |
+| `python -m fem3d.visualization` | Przeglądanie zapisanych wyników |
+
+Historia zapisywana przez wersję wierszowoleceniową domyślnie trafia, tak jak w interfejsie graficznym, do pliku `output/results/<nazwa pliku G-code>.npz`. Dodano także opis programu w języku angielskim (`README.md`).
+
+---
+
+## 10. Znane ograniczenia modelu i dalsze kierunki prac
 
 1. **Przeregulowanie temperatury przy spójnej macierzy pojemności.** Stosowana spójna (*consistent*) macierz pojemności $\mathbf{C}$ powoduje w pierwszych 150 s wydruku lokalne przekroczenie temperatury do 257,5 °C, tj. powyżej temperatury dyszy (230 °C). Jest to znana cecha spójnej macierzy pojemności przy skokowych zmianach temperatury, prowadząca do naruszenia zasady maksimum. Zastosowanie macierzy skupionej (*lumped*, diagonalnej) ogranicza maksimum do 206,1 °C. Zmiana ta nie została jeszcze wprowadzona do solvera.
 2. **Element niepodparty z linii czyszczącej.** Linia czyszcząca dyszy (*purge*) drukarki Prusa Core One na wysokości $Z$ = 1,0 mm tworzy pojedynczy element bez połączenia z resztą wydruku i ze stołem, który stygnie do temperatury otoczenia (20 °C). Nie wpływa on na pozostałą część rozwiązania, ale zaburza skalę barw i statystyki minimalnej temperatury.
@@ -430,13 +484,13 @@ Utrzymywanie macierzy na GPU między krokami i przesyłanie jedynie przyrostów 
 
 ---
 
-## 10. Porównanie z rozwiązaniami komercyjnymi i literaturą
+## 11. Porównanie z rozwiązaniami komercyjnymi i literaturą
 
-Niniejszy rozdział zestawia przyjęte w pracy założenia dyskretyzacji – w szczególności rozmiar elementu względem szerokości ścieżki (ekstrudatu) i wysokości warstwy – z praktyką stosowaną w oprogramowaniu komercyjnym oraz w literaturze naukowej, a także omawia stosowane tam metody ograniczania kosztu obliczeń. Przegląd opiera się na dokumentacji producentów i publikacjach wymienionych w bibliografii (punkt 10.7). W przypadkach, w których źródło nie zostało zweryfikowane bezpośrednio, zaznaczono to w tekście.
+Niniejszy rozdział zestawia przyjęte w pracy założenia dyskretyzacji – w szczególności rozmiar elementu względem szerokości ścieżki (ekstrudatu) i wysokości warstwy – z praktyką stosowaną w oprogramowaniu komercyjnym oraz w literaturze naukowej, a także omawia stosowane tam metody ograniczania kosztu obliczeń. Przegląd opiera się na dokumentacji producentów i publikacjach wymienionych w bibliografii (punkt 11.7). W przypadkach, w których źródło nie zostało zweryfikowane bezpośrednio, zaznaczono to w tekście.
 
 W niniejszej pracy przyjęto element o wymiarach 0,45 × 0,45 × 0,2 mm, tj. o szerokości równej szerokości ekstruzji i wysokości równej wysokości warstwy; jeden element odpowiada więc fragmentowi jednej ścieżki w jednej warstwie, a aktywacja elementów jest binarna (element nieaktywny albo w całości aktywny).
 
-### 10.1. Oprogramowanie komercyjne
+### 11.1. Oprogramowanie komercyjne
 
 **Abaqus (Dassault Systèmes, moduł AM Modeler / AM plug-in, procesy FDM i LDED).** Przekrój ścieżki modelowany jest jako prostokąt, którego szerokość i wysokość podawane są w tabeli parametrów `ABQ_AM_MaterialDeposition_Bead` [2]. Elementy aktywowane są na podstawie przecięcia ścieżki narzędzia z siatką (*toolpath–mesh intersection*), dzięki czemu siatka nie musi odwzorowywać przebiegu ścieżki [2]. Należy zaznaczyć, że strona dokumentacji [2] zwróciła przy próbie dostępu błąd HTTP 403, a przytoczone informacje o tabeli parametrów ścieżki pochodzą ze streszczeń tej strony w wynikach wyszukiwania i nie zostały zweryfikowane w pełnym tekście. Abaqus/Standard umożliwia częściową aktywację elementów bryłowych: dodawany ułamek objętości elementu może być dowolny, a uśrednione (zhomogenizowane) zmienne stanu wyznaczane są regułą mieszanin [1, 3]. Dokumentacja ostrzega, że zbyt małe ułamki objętości mogą prowadzić do osobliwości numerycznej [1]. Starsza dokumentacja (z 2017 r.) dopuszczała wyłącznie aktywację binarną 0/1. Częściowa aktywacja oznacza, że elementy mogą być większe od przekroju ścieżki i wypełniane częściowo.
 
@@ -448,7 +502,7 @@ gdzie $h_{\text{siatki}}$ jest wysokością warstwy elementów, a $h_{\text{wars
 
 **Autodesk Netfabb Local Simulation (procesy metalowe).** Stosowana jest prostopadłościenna siatka wokselowa [7]. Parametr *layers per element* określa najmniejszy rozmiar elementu, np. 0,04 mm × 5 = 0,20 mm; wersja Utility LT dopuszcza co najwyżej 20 warstw na element [7]. Parametr *coarsening generations* określa łączenie małych elementów w większe [8]. Zalecana reguła praktyczna to co najmniej 2 elementy na grubości ścianki, przy czym grubość elementu nie powinna przekraczać połowy grubości najcieńszej ścianki; zalecane jest również przeprowadzenie analizy zbieżności siatki [9].
 
-### 10.2. Literatura dotycząca procesu FFF/FDM
+### 11.2. Literatura dotycząca procesu FFF/FDM
 
 **Moritzer i Hecker (2022)** [10] przeprowadzili symulację procesu FDM w programie Abaqus 2019 z modułem AM, metodą aktywacji elementów (*birth–death*), dla sześcianu o boku 15 mm. Siatka standardowa miała wymiary 0,45 mm w płaszczyźnie x-y (szerokość ścieżki) i 0,2 mm w kierunku z (wysokość warstwy), a więc identyczne z przyjętymi w niniejszej pracy. Badano warianty o wysokości elementu równej 2-, 3- i 5-krotności wysokości warstwy oraz o wymiarze w płaszczyźnie x-y równym 0,5 i 0,2 szerokości ścieżki; wariantu 0,2 nie udało się obliczyć z powodu niewystarczającej pamięci RAM. Rozdzielczość siatki miała istotny wpływ na wyniki; największe odchylenie w kierunku x wykazał wariant z trzema warstwami na element. Wielkość przyrostu czasowego nie miała istotnego wpływu na wyniki. Czas obliczeń rósł liniowo z liczbą elementów, a obliczenia na 40 wątkach procesora były wolniejsze niż na jednym wątku. Autorzy stwierdzają, że takie podejście nie jest właściwe do precyzyjnego przewidywania odchyłek geometrycznych.
 
@@ -458,7 +512,7 @@ gdzie $h_{\text{siatki}}$ jest wysokością warstwy elementów, a $h_{\text{wars
 
 **Zeng i in. (2019)** [13] (Ford we współpracy z LSTC) stosowali program LS-DYNA. Zwracają uwagę, że w siatce wokselowej rozmiar elementu jest w dużej mierze wyznaczony przez wysokość warstwy. Zamiast tego zastosowali aktywację stanu materiału sterowaną warunkiem `*BOUNDARY_TEMPERATURE_TRAJECTORY`, który uniezależnia siatkę od ścieżki druku. Zastosowano siatkę dopasowaną do geometrii części, której rozmiar w płaszczyźnie druku może być znacznie większy niż w kierunku narastania, co istotnie zmniejsza liczbę elementów. Przyjęto jedną warstwę elementów na jedną drukowaną warstwę (0,4 mm) przy szerokości ścieżki 0,3 mm. Autorzy zauważają również, że większość szybkich metod łączy warstwy, co pomija większość wpływów procesowych.
 
-### 10.3. Zestawienie
+### 11.3. Zestawienie
 
 | Narzędzie / praca | Proces | Rozmiar elementu względem ścieżki i warstwy | Metoda ograniczenia kosztu obliczeń | Źródło |
 |---|---|---|---|---|
@@ -471,7 +525,7 @@ gdzie $h_{\text{siatki}}$ jest wysokością warstwy elementów, a $h_{\text{wars
 | Ramos i in. 2023 | FFF (PLA) | 0,5 × 0,5 × 0,2 mm | Przesiatkowanie i adaptacyjne zgrubianie (19% czasu) | [12] |
 | Zeng i in. 2019 | FFF | Jedna warstwa elementów na warstwę 0,4 mm, ścieżka 0,3 mm; w płaszczyźnie większe | Siatka dopasowana niezależna od ścieżki | [13] |
 
-### 10.4. Czas obliczeń względem czasu wydruku
+### 11.4. Czas obliczeń względem czasu wydruku
 
 Opublikowanych danych umożliwiających porównanie czasu obliczeń z czasem rzeczywistego wydruku jest niewiele. Większość prac podaje czasy względne (w odniesieniu do własnego modelu bazowego) albo nie podaje ich wcale, a wyniki silnie zależą od sprzętu, rozdzielczości siatki i stopnia szczegółowości modelu. Poniższe porównanie ma zatem wyłącznie charakter orientacyjny.
 
@@ -501,22 +555,22 @@ Koszt kroku rośnie wraz z rozmiarem części, więc stosunek ten nie przenosi s
 
 **Wniosek.** Ze względu na niewielką liczbę porównywalnych danych oraz silną zależność od sprzętu, siatki i modelu porównanie ma charakter wyłącznie orientacyjny. W tych granicach symulacja opracowana w niniejszej pracy przebiega szybciej niż rzeczywisty wydruk (stosunek ok. 0,25–0,26 zmierzony dla pierwszych 5000 s, ok. 0,6–0,75 oszacowany dla całego wydruku). Mieści się to w zakresie jedynej bezpośrednio porównywalnej pracy dotyczącej FFF (0,32–0,57 [15]), przy czym wynik uzyskano na pojedynczym komputerze stacjonarnym z konsumencką kartą graficzną, a nie na klastrze z 256 procesorami.
 
-### 10.5. Wnioski
+### 11.5. Wnioski
 
 1. Przyjęty w niniejszej pracy element o wymiarach szerokość ekstruzji × wysokość warstwy (0,45 × 0,2 mm) odpowiada typowej praktyce w badaniach procesu FFF [11–13] oraz standardowej konfiguracji z pracy Moritzera i Heckera [10].
 2. Komercyjne narzędzia do procesów metalowych rutynowo łączą 10–20 warstw w jednym elemencie [4, 7], jednak warstwy w tych procesach są około dziesięciokrotnie cieńsze. Dla procesu FFF Moritzer i Hecker wykazali, że elementy obejmujące kilka warstw zmieniają wyniki [10]; bezpośrednie przeniesienie tego podejścia na FFF nie jest więc uzasadnione bez analizy zbieżności.
 3. Elementy większe od przekroju ścieżki w płaszczyźnie druku są możliwe przy częściowej aktywacji elementów (Abaqus [1]) lub przy siatce dopasowanej do części, niezależnej od ścieżki (LS-DYNA [13]). Wymaga to jednak odejścia od binarnej aktywacji stosowanej w niniejszej pracy.
 4. Najskuteczniejszym sposobem przyspieszenia obliczeń, stosowanym zarówno w oprogramowaniu komercyjnym, jak i w literaturze, jest utrzymywanie drobnej siatki w otoczeniu dyszy i zgrubianie siatki w starszym materiale (siatka *octree* w Ansys [6], *coarsening generations* w Netfabb [8], adaptacyjne zgrubianie w pracy Ramosa i in. – 19% czasu obliczeń [12]). Stanowi to naturalny kolejny etap rozwoju solvera opisanego w niniejszej pracy.
 
-### 10.6. Ograniczenia przeglądu
+### 11.6. Ograniczenia przeglądu
 
 - Program Digimat-AM (MSC/Hexagon) obsługuje proces FFF z siatką wokselową za pośrednictwem solvera Marc, jednak nie odnaleziono opisu ustawień siatki dla procesu FFF.
 - Nie odnaleziono opisu ustawień siatki w programie Simufact Additive.
 - Pełny tekst pracy Cattenone i in. (2019) dotyczącej symulacji odkształceń w procesie FDM w programie Abaqus (J. Manuf. Sci. Eng.) nie został przeanalizowany [14].
-- Dane o czasie obliczeń względem czasu wydruku są nieliczne i niejednorodne (punkt 10.4); nie odnaleziono takich danych dla programów komercyjnych do procesu FFF.
+- Dane o czasie obliczeń względem czasu wydruku są nieliczne i niejednorodne (punkt 11.4); nie odnaleziono takich danych dla programów komercyjnych do procesu FFF.
 - Część informacji o dokumentacji Abaqus [2] i Ansys [4–6] pochodzi ze streszczeń w wynikach wyszukiwania, a nie z bezpośredniej lektury pełnych stron dokumentacji.
 
-### 10.7. Bibliografia
+### 11.7. Bibliografia
 
 1. Dassault Systèmes, Dokumentacja programu Abaqus 2025, rozdział dotyczący aktywacji elementów. https://docs.software.vt.edu/abaqusv2025/English/SIMACAEANLRefMap/simaanl-c-elemactivation.htm
 2. Dassault Systèmes, Dokumentacja programu Abaqus 2024, rozdział dotyczący technik specjalnych dla wytwarzania przyrostowego (LDED). https://docs.software.vt.edu/abaqusv2024/English/SIMACAEANLRefMap/simaanl-c-amspecialpurpose-lded.htm (strona niedostępna przy próbie odczytu – HTTP 403; informacje ze streszczeń w wynikach wyszukiwania)
@@ -540,7 +594,7 @@ Koszt kroku rośnie wraz z rozmiarem części, więc stosunek ten nie przenosi s
 
 ---
 
-## 11. Podsumowanie
+## 12. Podsumowanie
 
 | Etap | Commit | Problem | Zmiana | Weryfikacja (maks. $\lvert\Delta T\rvert$) | Efekt (pierwsze 1000 s przypadku głównego, o ile nie zaznaczono inaczej) |
 |---|---|---|---|---|---|
@@ -550,4 +604,4 @@ Koszt kroku rośnie wraz z rozmiarem części, więc stosunek ten nie przenosi s
 | 3 | `e82b9be` | Pamięć dla całego wydruku ok. 13–15 GB + 17 GB historii (szacunek) | Układ zredukowany, `LinearOperator`, tablice `int32`, wektoryzacja, historia strumieniowana na dysk | 6 · 10⁻¹⁴ K bezpośredni; 1,3 · 10⁻⁹ K CG | 141 s, 0,58 GB; cały wydruk 6–7 GB RAM (szacunek) |
 | 4 | `fd80212` | Koszt CG na CPU dla dużych układów | CG na GPU (CuPy) powyżej 100 tys. niewiadomych, zwalnianie puli pamięci po każdym kroku | 3,3 · 10⁻¹³ K GPU vs CPU | 139,8 s → 80,7 s; krok 1,79 mln niewiadomych 3,16 s → 0,32 s; cały wydruk 30–40 h → 7–9 h (szacunek) |
 | 5 | `2d12394` | 5495 kroków ruchów jałowych | Łączenie ruchów jałowych z sąsiednimi krokami | Zmiana modelu: średnio 0,21 K, 99. percentyl 5,8 K, maks. 46,6 K w $t$ = 1000 s | 752 → 686 kroków, 83,7 s → 73,6 s; cały wydruk 17 880 → 9 606 kroków; ok. 4–5 h (szacunek) |
-| 6 | – (poza `main`) | Pełne przesyłanie macierzy w każdym kroku, prawa strona i agregacja na CPU | Macierze na GPU między krokami, przesyłanie przyrostów, prawa strona na GPU, warunkowe tworzenie $\mathbf{A}$ | 2,3 · 10⁻¹³ K vs etap 5 | 73,6 s → 62,9 s; krok 4,80 mln węzłów ok. 1,89 s → 0,92 s; cały wydruk ok. 2–2,5 h (szacunek) |
+| 6 | `2eca64b` | Pełne przesyłanie macierzy w każdym kroku, prawa strona i agregacja na CPU | Macierze na GPU między krokami, przesyłanie przyrostów, prawa strona na GPU, warunkowe tworzenie $\mathbf{A}$ | 2,3 · 10⁻¹³ K vs etap 5 | 73,6 s → 62,9 s; krok 4,80 mln węzłów ok. 1,89 s → 0,92 s; cały wydruk ok. 2–2,5 h (szacunek) |
