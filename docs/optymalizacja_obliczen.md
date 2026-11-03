@@ -1,6 +1,6 @@
 # Optymalizacja obliczeń w symulacji cieplnej MES procesu druku 3D
 
-Niniejszy dokument opisuje kolejne etapy optymalizacji solvera cieplnego metody elementów skończonych (MES), modelującego nagrzewanie i stygnięcie materiału nakładanego warstwa po warstwie w procesie druku FDM. Dla każdego etapu przedstawiono zidentyfikowany problem, wprowadzone zmiany wraz z uzasadnieniem, sposób weryfikacji poprawności, wyniki pomiarów oraz wnioski i ograniczenia. W rozdziale 10 opisano zmiany niezwiązane z wydajnością, a w rozdziale 12 przyjęte rozwiązania porównano z oprogramowaniem komercyjnym i literaturą. Na końcu zamieszczono zbiorcze zestawienie wszystkich etapów.
+Niniejszy dokument opisuje kolejne etapy optymalizacji solvera cieplnego metody elementów skończonych (MES), modelującego nagrzewanie i stygnięcie materiału nakładanego warstwa po warstwie w procesie druku FDM. Dla każdego etapu przedstawiono zidentyfikowany problem, wprowadzone zmiany wraz z uzasadnieniem, sposób weryfikacji poprawności, wyniki pomiarów oraz wnioski i ograniczenia. W rozdziale 10 opisano zmiany niezwiązane z wydajnością, w rozdziale 11 przedstawiono wyniki obliczenia całego wydruku, a w rozdziale 13 przyjęte rozwiązania porównano z oprogramowaniem komercyjnym i literaturą. Na końcu zamieszczono zbiorcze zestawienie wszystkich etapów.
 
 Wszystkie wartości oznaczone jako **szacunek** są oszacowaniami ekstrapolowanymi z pomiarów częściowych i nie stanowią wyników pomiaru. Pozostałe wartości liczbowe są wynikami pomiarów wykonanych na opisanym niżej stanowisku.
 
@@ -411,11 +411,11 @@ Koszt kroku dla dużych rozmiarów modelu (kroki bez łączenia ruchów jałowyc
 
 Wartości dla etapu 4 pochodzą z punktu 6.4, gdzie podano je dla 1,9 mln i 4,77 mln węzłów. Zajętość pamięci karty odczytano funkcją `cudaMemGetInfo` dla całego urządzenia, obejmuje więc również kontekst CUDA i pamięć wykorzystywaną przez pulpit systemu.
 
-Oszacowanie czasu obliczeń całego wydruku na GPU: ok. 2–2,5 h (szacunek), wobec ok. 4–5 h po etapie 5 (szacunek). Oszacowanie przyjmuje liniową zależność kosztu kroku od liczby węzłów $a + b\,n$, dopasowaną do dwóch powyższych punktów pomiarowych, oraz średnią liczbę ok. 3,9 mln węzłów w 9606 krokach. Nie zostało ono zweryfikowane obliczeniem pełnego wydruku.
+Oszacowanie czasu obliczeń całego wydruku na GPU: ok. 2–2,5 h (szacunek), wobec ok. 4–5 h po etapie 5 (szacunek). Oszacowanie przyjmuje liniową zależność kosztu kroku od liczby węzłów $a + b\,n$, dopasowaną do dwóch powyższych punktów pomiarowych, oraz średnią liczbę ok. 3,9 mln węzłów w 9606 krokach. Oszacowanie to zweryfikowano późniejszym obliczeniem pełnego wydruku: zmierzony czas wyniósł 2 h 15 min (rozdział 11).
 
 ### 8.5. Wnioski i ograniczenia
 
-Utrzymywanie macierzy na GPU między krokami i przesyłanie jedynie przyrostów usuwa koszt ponownego przesyłania pełnych macierzy, a obliczanie prawej strony na GPU ogranicza pracę wykonywaną na CPU. Zysk rośnie wraz z rozmiarem modelu (−42% dla 1,91 mln i −51% dla 4,80 mln węzłów), ponieważ koszt przesyłania pełnych macierzy jest proporcjonalny do ich rozmiaru, a przyrosty w jednym kroku mają rozmiar w przybliżeniu stały. Ograniczeniem jest pamięć karty: macierze dla całego wydruku muszą mieścić się w 8 GB pamięci GPU, a gdy brakuje miejsca na macierz $\mathbf{A}$, CG wykonuje dwa mnożenia macierz–wektor na iterację. Czas obliczeń całego wydruku podano jako szacunek; nie został on zmierzony.
+Utrzymywanie macierzy na GPU między krokami i przesyłanie jedynie przyrostów usuwa koszt ponownego przesyłania pełnych macierzy, a obliczanie prawej strony na GPU ogranicza pracę wykonywaną na CPU. Zysk rośnie wraz z rozmiarem modelu (−42% dla 1,91 mln i −51% dla 4,80 mln węzłów), ponieważ koszt przesyłania pełnych macierzy jest proporcjonalny do ich rozmiaru, a przyrosty w jednym kroku mają rozmiar w przybliżeniu stały. Ograniczeniem jest pamięć karty: macierze dla całego wydruku muszą mieścić się w 8 GB pamięci GPU, a gdy brakuje miejsca na macierz $\mathbf{A}$, CG wykonuje dwa mnożenia macierz–wektor na iterację. Szacowany czas obliczeń całego wydruku potwierdził pomiar (2 h 15 min, rozdział 11).
 
 ---
 
@@ -423,7 +423,7 @@ Utrzymywanie macierzy na GPU między krokami i przesyłanie jedynie przyrostów 
 
 ### 9.1. Problem
 
-Wraz ze wzrostem rozmiaru wyników wąskim gardłem stało się przeglądanie wyników, a nie same obliczenia. Pomiary wykonano dla ostatniej klatki ($t$ = 5000 s) wyniku `output/results/65x5base_5000s.npz` (punkt 12.4): 1 867 805 aktywnych elementów, 2 785 534 węzłów i 1 817 588 odsłoniętych ścian elementów.
+Wraz ze wzrostem rozmiaru wyników wąskim gardłem stało się przeglądanie wyników, a nie same obliczenia. Pomiary wykonano dla ostatniej klatki ($t$ = 5000 s) wyniku `output/results/65x5base_5000s.npz` (punkt 13.4): 1 867 805 aktywnych elementów, 2 785 534 węzłów i 1 817 588 odsłoniętych ścian elementów.
 
 Panel 3D oparty na bibliotece matplotlib rysował każdą ścianę jako osobny wielokąt, w całości na CPU. Limit 150 000 podczworokątów nie mógł zadziałać, ponieważ każda ściana wymaga co najmniej jednego czworokąta.
 
@@ -489,7 +489,7 @@ Rozdział opisuje zmiany, które nie skracają czasu obliczeń, lecz zwiększaj�
 
 **Weryfikacja.** Symulację celowo przerwano po wykonaniu trzech punktów kontrolnych; historia wczytała się poprawnie z 35 stanami do chwili $t$ = 370,7 s. Przy późniejszym, niezamierzonym przerwaniu obliczeń (wyłączenie komputera) zachowano 330 stanów do chwili $t$ = 3543 s.
 
-Po wprowadzeniu zmiany obliczenie pierwszych 5000 s przypadku głównego zostało wykonane w całości (1258 s, 468 stanów; punkt 12.4).
+Po wprowadzeniu zmiany obliczenie pierwszych 5000 s przypadku głównego zostało wykonane w całości (1258 s, 468 stanów; punkt 13.4).
 
 ### 10.2. Czytelność wizualizacji temperatury (commit `0f0560f`)
 
@@ -549,22 +549,85 @@ Historia zapisywana przez wersję wierszowoleceniową domyślnie trafia, tak jak
 
 ---
 
-## 11. Znane ograniczenia modelu i dalsze kierunki prac
+## 11. Obliczenie pełnego wydruku
+
+Rozdział przedstawia wyniki pierwszego obliczenia całego wydruku przypadku głównego, wykonanego po wprowadzeniu wszystkich opisanych etapów. Zastępują one wcześniejsze szacunki czasu obliczeń pełnego wydruku (punkty 6.4, 7.4 i 8.4), które w tych punktach pozostawiono jako szacunki z danego etapu prac.
+
+### 11.1. Konfiguracja
+
+| Parametr | Wartość |
+|---|---|
+| Zakres | cały G-code, oś czasu wydruku 12 049 s (ok. 3 h 21 min) |
+| Liczba kroków procesu | 9606 (`MERGE_TRAVEL 1`, $\Delta t$ = 1 s) |
+| Solver | `SOLVER_DEVICE gpu` – CG w bibliotece CuPy, macierze przechowywane na GPU między krokami (etap 6) |
+| Zapis historii | `HISTORY_INTERVAL` 30 s, punkty kontrolne co 300 s |
+| Sprzęt | stanowisko z punktu 1.2 |
+
+### 11.2. Wyniki
+
+| Wielkość | Wartość |
+|---|---|
+| Czas obliczeń (wall time) | 8123 s = 2 h 15 min (pętla symulacji 8096 s) |
+| Stosunek czasu obliczeń do czasu wydruku | ok. 0,67 |
+| Rozwiązywanie układów | 5104 s (63%) |
+| Agregacja | 2279 s (28%) |
+| Pozostałe (przetwarzanie G-code, zapis historii) | ok. 9% |
+| Łączna liczba iteracji CG | 343 251 (średnio ok. 36 na krok, maks. 55) |
+| Aktywne elementy / węzły na końcu | 4 912 716 / 7 458 578 |
+| Tablice modelu na końcu | 593 MB |
+| Szczytowe zużycie pamięci RAM (peak working set) | 2,87 GB |
+| Szczytowa pamięć zadeklarowana (peak commit) | 11,2 GB (na końcu obliczeń) |
+| Pamięć GPU na końcu | ok. 8,6 GB |
+| Historia | 395 stanów; 5,75 GB temperatur `float32` (`.T.f32`) i 94 MB metadanych `.npz` |
+| Zakres temperatur w całym obliczeniu | 10,6–152,1 °C |
+
+Średni czas rozwiązania układu w jednym kroku rośnie w przybliżeniu liniowo z rozmiarem siatki:
+
+| Kroki | Liczba węzłów | Średni czas rozwiązania kroku |
+|---|---|---|
+| 0–1000 | ≤ 0,9 mln | 0,13 s |
+| 1000–3000 | ok. 2,5 mln | 0,44 s |
+| 3000–6000 | ok. 4,8 mln | 0,80 s |
+| 6000–9000 | ok. 7,1 mln | 1,27 s |
+| końcowe | 7,46 mln | 1,54 s |
+
+Liczba iteracji CG w żadnym kroku nie przekroczyła 55, co potwierdza, że start od pola z poprzedniego kroku w połączeniu z preconditionerem Jacobiego (etap 1) pozostaje skuteczny w całym zakresie rozmiarów układu.
+
+Wizualizacja wyniku: pojedyncza klatka PNG (widok 3D VTK i widok z góry) generowana jest w 6–9 s łącznie z wczytaniem danych, a animacja GIF przy prędkości 1200× (ok. 100 klatek, 3,9 MB) – w 237 s.
+
+### 11.3. Porównanie z szacunkami
+
+| Wielkość | Szacunek | Pomiar |
+|---|---|---|
+| Czas obliczeń na GPU | ok. 2–2,5 h po etapie 6 (punkt 8.4) | 2 h 15 min |
+| Stosunek do czasu wydruku | ok. 0,6–0,75 (punkt 13.4) | ok. 0,67 |
+| Pamięć RAM | 6–7 GB po etapie 3 (punkt 5.4) | 2,87 GB peak working set; 11,2 GB peak commit |
+
+Zmierzony czas obliczeń mieści się w przedziale oszacowanym po etapie 6. Dla porównania, szacunek dla wariantu CPU z etapu 4 wynosił 30–40 h (punkt 6.4), a solver gęsty (etap 0) był dla tego przypadku niewykonalny ze względu na pamięć. Historii nie da się bezpośrednio porównać z szacunkami z punktu 5.4, ponieważ obliczenie wykonano z innym odstępem zapisu (30 s).
+
+### 11.4. Wnioski i ograniczenia
+
+Cały wydruk o czasie 3 h 21 min został zasymulowany w 2 h 15 min na pojedynczym komputerze stacjonarnym, tj. szybciej niż trwa sam wydruk. Rozwiązywanie układów pozostaje dominującym składnikiem (63%), a agregacja na CPU stanowi 28% czasu. Pamięć karty graficznej (ok. 8,6 GB raportowane na końcu przy karcie 8 GB) osiągnęła granicę możliwości, więc dla części o większej liczbie elementów karta ta nie wystarczy bez dalszych zmian (np. zgrubiania siatki starszego materiału, punkt 13.5). Zakres temperatur obejmuje wartości poniżej temperatury otoczenia (20 °C); są one, podobnie jak przeregulowanie, artefaktem spójnej macierzy pojemności (rozdział 12, pozycja 1).
+
+---
+
+## 12. Znane ograniczenia modelu i dalsze kierunki prac
 
 1. **Przeregulowanie temperatury przy spójnej macierzy pojemności.** Stosowana spójna (*consistent*) macierz pojemności $\mathbf{C}$ powoduje w pierwszych 150 s wydruku lokalne przekroczenie temperatury do 257,5 °C, tj. powyżej temperatury dyszy (230 °C). Jest to znana cecha spójnej macierzy pojemności przy skokowych zmianach temperatury, prowadząca do naruszenia zasady maksimum. Zastosowanie macierzy skupionej (*lumped*, diagonalnej) ogranicza maksimum do 206,1 °C. Zmiana ta nie została jeszcze wprowadzona do solvera.
 2. **Element niepodparty z linii czyszczącej.** Linia czyszcząca dyszy (*purge*) drukarki Prusa Core One na wysokości $Z$ = 1,0 mm tworzy pojedynczy element bez połączenia z resztą wydruku i ze stołem, który stygnie do temperatury otoczenia (20 °C). Nie wpływa on na pozostałą część rozwiązania, ale zaburza skalę barw i statystyki minimalnej temperatury.
 3. **Części wykonywane na CPU.** Po przeniesieniu rozwiązania układu na GPU wąskim gardłem stały się agregacja macierzy, obliczanie prawej strony i przesyłanie danych na kartę (punkt 6.4). Etap 6 ograniczył te koszty (punkt 8.4), jednak agregacja przyrostów macierzy nadal wykonywana jest na CPU.
-4. **Czas obliczeń całego wydruku.** Czasy obliczeń całego wydruku podane w etapach 4–6 są szacunkami; pełny wydruk nie został jeszcze zasymulowany w żadnym z wariantów.
+4. **Pamięć karty graficznej.** Przy obliczeniu całego wydruku pamięć GPU osiągnęła granicę pojemności karty 8 GB (rozdział 11); większe części wymagają karty o większej pamięci lub zmniejszenia liczby niewiadomych.
+5. **Temperatury poniżej temperatury otoczenia.** W obliczeniu całego wydruku wystąpiło minimum 10,6 °C, poniżej temperatury otoczenia 20 °C; jest to, podobnie jak przeregulowanie z pozycji 1, artefakt spójnej macierzy pojemności.
 
 ---
 
-## 12. Porównanie z rozwiązaniami komercyjnymi i literaturą
+## 13. Porównanie z rozwiązaniami komercyjnymi i literaturą
 
-Niniejszy rozdział zestawia przyjęte w pracy założenia dyskretyzacji – w szczególności rozmiar elementu względem szerokości ścieżki (ekstrudatu) i wysokości warstwy – z praktyką stosowaną w oprogramowaniu komercyjnym oraz w literaturze naukowej, a także omawia stosowane tam metody ograniczania kosztu obliczeń. Przegląd opiera się na dokumentacji producentów i publikacjach wymienionych w bibliografii (punkt 12.7). W przypadkach, w których źródło nie zostało zweryfikowane bezpośrednio, zaznaczono to w tekście.
+Niniejszy rozdział zestawia przyjęte w pracy założenia dyskretyzacji – w szczególności rozmiar elementu względem szerokości ścieżki (ekstrudatu) i wysokości warstwy – z praktyką stosowaną w oprogramowaniu komercyjnym oraz w literaturze naukowej, a także omawia stosowane tam metody ograniczania kosztu obliczeń. Przegląd opiera się na dokumentacji producentów i publikacjach wymienionych w bibliografii (punkt 13.7). W przypadkach, w których źródło nie zostało zweryfikowane bezpośrednio, zaznaczono to w tekście.
 
 W niniejszej pracy przyjęto element o wymiarach 0,45 × 0,45 × 0,2 mm, tj. o szerokości równej szerokości ekstruzji i wysokości równej wysokości warstwy; jeden element odpowiada więc fragmentowi jednej ścieżki w jednej warstwie, a aktywacja elementów jest binarna (element nieaktywny albo w całości aktywny).
 
-### 12.1. Oprogramowanie komercyjne
+### 13.1. Oprogramowanie komercyjne
 
 **Abaqus (Dassault Systèmes, moduł AM Modeler / AM plug-in, procesy FDM i LDED).** Przekrój ścieżki modelowany jest jako prostokąt, którego szerokość i wysokość podawane są w tabeli parametrów `ABQ_AM_MaterialDeposition_Bead` [2]. Elementy aktywowane są na podstawie przecięcia ścieżki narzędzia z siatką (*toolpath–mesh intersection*), dzięki czemu siatka nie musi odwzorowywać przebiegu ścieżki [2]. Należy zaznaczyć, że strona dokumentacji [2] zwróciła przy próbie dostępu błąd HTTP 403, a przytoczone informacje o tabeli parametrów ścieżki pochodzą ze streszczeń tej strony w wynikach wyszukiwania i nie zostały zweryfikowane w pełnym tekście. Abaqus/Standard umożliwia częściową aktywację elementów bryłowych: dodawany ułamek objętości elementu może być dowolny, a uśrednione (zhomogenizowane) zmienne stanu wyznaczane są regułą mieszanin [1, 3]. Dokumentacja ostrzega, że zbyt małe ułamki objętości mogą prowadzić do osobliwości numerycznej [1]. Starsza dokumentacja (z 2017 r.) dopuszczała wyłącznie aktywację binarną 0/1. Częściowa aktywacja oznacza, że elementy mogą być większe od przekroju ścieżki i wypełniane częściowo.
 
@@ -576,7 +639,7 @@ gdzie $h_{\text{siatki}}$ jest wysokością warstwy elementów, a $h_{\text{wars
 
 **Autodesk Netfabb Local Simulation (procesy metalowe).** Stosowana jest prostopadłościenna siatka wokselowa [7]. Parametr *layers per element* określa najmniejszy rozmiar elementu, np. 0,04 mm × 5 = 0,20 mm; wersja Utility LT dopuszcza co najwyżej 20 warstw na element [7]. Parametr *coarsening generations* określa łączenie małych elementów w większe [8]. Zalecana reguła praktyczna to co najmniej 2 elementy na grubości ścianki, przy czym grubość elementu nie powinna przekraczać połowy grubości najcieńszej ścianki; zalecane jest również przeprowadzenie analizy zbieżności siatki [9].
 
-### 12.2. Literatura dotycząca procesu FFF/FDM
+### 13.2. Literatura dotycząca procesu FFF/FDM
 
 **Moritzer i Hecker (2022)** [10] przeprowadzili symulację procesu FDM w programie Abaqus 2019 z modułem AM, metodą aktywacji elementów (*birth–death*), dla sześcianu o boku 15 mm. Siatka standardowa miała wymiary 0,45 mm w płaszczyźnie x-y (szerokość ścieżki) i 0,2 mm w kierunku z (wysokość warstwy), a więc identyczne z przyjętymi w niniejszej pracy. Badano warianty o wysokości elementu równej 2-, 3- i 5-krotności wysokości warstwy oraz o wymiarze w płaszczyźnie x-y równym 0,5 i 0,2 szerokości ścieżki; wariantu 0,2 nie udało się obliczyć z powodu niewystarczającej pamięci RAM. Rozdzielczość siatki miała istotny wpływ na wyniki; największe odchylenie w kierunku x wykazał wariant z trzema warstwami na element. Wielkość przyrostu czasowego nie miała istotnego wpływu na wyniki. Czas obliczeń rósł liniowo z liczbą elementów, a obliczenia na 40 wątkach procesora były wolniejsze niż na jednym wątku. Autorzy stwierdzają, że takie podejście nie jest właściwe do precyzyjnego przewidywania odchyłek geometrycznych.
 
@@ -586,7 +649,7 @@ gdzie $h_{\text{siatki}}$ jest wysokością warstwy elementów, a $h_{\text{wars
 
 **Zeng i in. (2019)** [13] (Ford we współpracy z LSTC) stosowali program LS-DYNA. Zwracają uwagę, że w siatce wokselowej rozmiar elementu jest w dużej mierze wyznaczony przez wysokość warstwy. Zamiast tego zastosowali aktywację stanu materiału sterowaną warunkiem `*BOUNDARY_TEMPERATURE_TRAJECTORY`, który uniezależnia siatkę od ścieżki druku. Zastosowano siatkę dopasowaną do geometrii części, której rozmiar w płaszczyźnie druku może być znacznie większy niż w kierunku narastania, co istotnie zmniejsza liczbę elementów. Przyjęto jedną warstwę elementów na jedną drukowaną warstwę (0,4 mm) przy szerokości ścieżki 0,3 mm. Autorzy zauważają również, że większość szybkich metod łączy warstwy, co pomija większość wpływów procesowych.
 
-### 12.3. Zestawienie
+### 13.3. Zestawienie
 
 | Narzędzie / praca | Proces | Rozmiar elementu względem ścieżki i warstwy | Metoda ograniczenia kosztu obliczeń | Źródło |
 |---|---|---|---|---|
@@ -599,7 +662,7 @@ gdzie $h_{\text{siatki}}$ jest wysokością warstwy elementów, a $h_{\text{wars
 | Ramos i in. 2023 | FFF (PLA) | 0,5 × 0,5 × 0,2 mm | Przesiatkowanie i adaptacyjne zgrubianie (19% czasu) | [12] |
 | Zeng i in. 2019 | FFF | Jedna warstwa elementów na warstwę 0,4 mm, ścieżka 0,3 mm; w płaszczyźnie większe | Siatka dopasowana niezależna od ścieżki | [13] |
 
-### 12.4. Czas obliczeń względem czasu wydruku
+### 13.4. Czas obliczeń względem czasu wydruku
 
 Opublikowanych danych umożliwiających porównanie czasu obliczeń z czasem rzeczywistego wydruku jest niewiele. Większość prac podaje czasy względne (w odniesieniu do własnego modelu bazowego) albo nie podaje ich wcale, a wyniki silnie zależą od sprzętu, rozdzielczości siatki i stopnia szczegółowości modelu. Poniższe porównanie ma zatem wyłącznie charakter orientacyjny.
 
@@ -616,7 +679,7 @@ Opublikowanych danych umożliwiających porównanie czasu obliczeń z czasem rze
 | Czas rozwiązywania układów / agregacji | 830 s / 332 s |
 | Łączna liczba iteracji CG | 120 795 |
 
-Koszt kroku rośnie wraz z rozmiarem części, więc stosunek ten nie przenosi się na cały wydruk. Dla pełnego wydruku (oś czasu 12 049 s, ok. 7,46 mln węzłów na końcu) czas obliczeń oszacowano na ok. 2–2,5 h (szacunek, punkt 8.4), co odpowiada stosunkowi ok. 0,6–0,75 (szacunek).
+Koszt kroku rośnie wraz z rozmiarem części, więc stosunek ten nie przenosi się na cały wydruk. Obliczenie pełnego wydruku (oś czasu 12 049 s, 7 458 578 węzłów na końcu) trwało 8123 s (2 h 15 min), co odpowiada stosunkowi ok. 0,67 (pomiar, rozdział 11).
 
 **Dane z literatury i od producentów:**
 
@@ -627,24 +690,24 @@ Koszt kroku rośnie wraz z rozmiarem części, więc stosunek ten nie przenosi s
 - Dla kontekstu, w innym procesie (metalowy PBF): symulacje w skali całej części z odwzorowaniem ścieżek skanowania trwają od kilku godzin do ok. tygodnia [17]; Denlinger i in. raportowali ok. 15 h obliczeń cieplnych dla części o 107 warstwach na 16 rdzeniach (dane cytowane za [18]).
 - Nie odnaleziono opublikowanych czasów obliczeń w odniesieniu do czasu wydruku dla programów Abaqus AM Modeler (FDM), Digimat-AM (FFF), Ansys i Netfabb. Raport projektu PADICTON (CORDIS) dotyczący Digimat-AM podaje jedynie, że nowy solver iteracyjny skrócił czas symulacji cieplnej o 30% [19].
 
-**Wniosek.** Ze względu na niewielką liczbę porównywalnych danych oraz silną zależność od sprzętu, siatki i modelu porównanie ma charakter wyłącznie orientacyjny. W tych granicach symulacja opracowana w niniejszej pracy przebiega szybciej niż rzeczywisty wydruk (stosunek ok. 0,25–0,26 zmierzony dla pierwszych 5000 s, ok. 0,6–0,75 oszacowany dla całego wydruku). Mieści się to w zakresie jedynej bezpośrednio porównywalnej pracy dotyczącej FFF (0,32–0,57 [15]), przy czym wynik uzyskano na pojedynczym komputerze stacjonarnym z konsumencką kartą graficzną, a nie na klastrze z 256 procesorami.
+**Wniosek.** Ze względu na niewielką liczbę porównywalnych danych oraz silną zależność od sprzętu, siatki i modelu porównanie ma charakter wyłącznie orientacyjny. W tych granicach symulacja opracowana w niniejszej pracy przebiega szybciej niż rzeczywisty wydruk (stosunek ok. 0,25–0,26 zmierzony dla pierwszych 5000 s i ok. 0,67 zmierzony dla całego wydruku). Mieści się to w zakresie jedynej bezpośrednio porównywalnej pracy dotyczącej FFF (0,32–0,57 [15]), przy czym wynik uzyskano na pojedynczym komputerze stacjonarnym z konsumencką kartą graficzną, a nie na klastrze z 256 procesorami.
 
-### 12.5. Wnioski
+### 13.5. Wnioski
 
 1. Przyjęty w niniejszej pracy element o wymiarach szerokość ekstruzji × wysokość warstwy (0,45 × 0,2 mm) odpowiada typowej praktyce w badaniach procesu FFF [11–13] oraz standardowej konfiguracji z pracy Moritzera i Heckera [10].
 2. Komercyjne narzędzia do procesów metalowych rutynowo łączą 10–20 warstw w jednym elemencie [4, 7], jednak warstwy w tych procesach są około dziesięciokrotnie cieńsze. Dla procesu FFF Moritzer i Hecker wykazali, że elementy obejmujące kilka warstw zmieniają wyniki [10]; bezpośrednie przeniesienie tego podejścia na FFF nie jest więc uzasadnione bez analizy zbieżności.
 3. Elementy większe od przekroju ścieżki w płaszczyźnie druku są możliwe przy częściowej aktywacji elementów (Abaqus [1]) lub przy siatce dopasowanej do części, niezależnej od ścieżki (LS-DYNA [13]). Wymaga to jednak odejścia od binarnej aktywacji stosowanej w niniejszej pracy.
 4. Najskuteczniejszym sposobem przyspieszenia obliczeń, stosowanym zarówno w oprogramowaniu komercyjnym, jak i w literaturze, jest utrzymywanie drobnej siatki w otoczeniu dyszy i zgrubianie siatki w starszym materiale (siatka *octree* w Ansys [6], *coarsening generations* w Netfabb [8], adaptacyjne zgrubianie w pracy Ramosa i in. – 19% czasu obliczeń [12]). Stanowi to naturalny kolejny etap rozwoju solvera opisanego w niniejszej pracy.
 
-### 12.6. Ograniczenia przeglądu
+### 13.6. Ograniczenia przeglądu
 
 - Program Digimat-AM (MSC/Hexagon) obsługuje proces FFF z siatką wokselową za pośrednictwem solvera Marc, jednak nie odnaleziono opisu ustawień siatki dla procesu FFF.
 - Nie odnaleziono opisu ustawień siatki w programie Simufact Additive.
 - Pełny tekst pracy Cattenone i in. (2019) dotyczącej symulacji odkształceń w procesie FDM w programie Abaqus (J. Manuf. Sci. Eng.) nie został przeanalizowany [14].
-- Dane o czasie obliczeń względem czasu wydruku są nieliczne i niejednorodne (punkt 12.4); nie odnaleziono takich danych dla programów komercyjnych do procesu FFF.
+- Dane o czasie obliczeń względem czasu wydruku są nieliczne i niejednorodne (punkt 13.4); nie odnaleziono takich danych dla programów komercyjnych do procesu FFF.
 - Część informacji o dokumentacji Abaqus [2] i Ansys [4–6] pochodzi ze streszczeń w wynikach wyszukiwania, a nie z bezpośredniej lektury pełnych stron dokumentacji.
 
-### 12.7. Bibliografia
+### 13.7. Bibliografia
 
 1. Dassault Systèmes, Dokumentacja programu Abaqus 2025, rozdział dotyczący aktywacji elementów. https://docs.software.vt.edu/abaqusv2025/English/SIMACAEANLRefMap/simaanl-c-elemactivation.htm
 2. Dassault Systèmes, Dokumentacja programu Abaqus 2024, rozdział dotyczący technik specjalnych dla wytwarzania przyrostowego (LDED). https://docs.software.vt.edu/abaqusv2024/English/SIMACAEANLRefMap/simaanl-c-amspecialpurpose-lded.htm (strona niedostępna przy próbie odczytu – HTTP 403; informacje ze streszczeń w wynikach wyszukiwania)
@@ -668,7 +731,7 @@ Koszt kroku rośnie wraz z rozmiarem części, więc stosunek ten nie przenosi s
 
 ---
 
-## 13. Podsumowanie
+## 14. Podsumowanie
 
 | Etap | Commit | Problem | Zmiana | Weryfikacja (maks. $\lvert\Delta T\rvert$) | Efekt (pierwsze 1000 s przypadku głównego, o ile nie zaznaczono inaczej) |
 |---|---|---|---|---|---|
@@ -678,5 +741,5 @@ Koszt kroku rośnie wraz z rozmiarem części, więc stosunek ten nie przenosi s
 | 3 | `e82b9be` | Pamięć dla całego wydruku ok. 13–15 GB + 17 GB historii (szacunek) | Układ zredukowany, `LinearOperator`, tablice `int32`, wektoryzacja, historia strumieniowana na dysk | 6 · 10⁻¹⁴ K bezpośredni; 1,3 · 10⁻⁹ K CG | 141 s, 0,58 GB; cały wydruk 6–7 GB RAM (szacunek) |
 | 4 | `fd80212` | Koszt CG na CPU dla dużych układów | CG na GPU (CuPy) powyżej 100 tys. niewiadomych, zwalnianie puli pamięci po każdym kroku | 3,3 · 10⁻¹³ K GPU vs CPU | 139,8 s → 80,7 s; krok 1,79 mln niewiadomych 3,16 s → 0,32 s; cały wydruk 30–40 h → 7–9 h (szacunek) |
 | 5 | `2d12394` | 5495 kroków ruchów jałowych | Łączenie ruchów jałowych z sąsiednimi krokami | Zmiana modelu: średnio 0,21 K, 99. percentyl 5,8 K, maks. 46,6 K w $t$ = 1000 s | 752 → 686 kroków, 83,7 s → 73,6 s; cały wydruk 17 880 → 9 606 kroków; ok. 4–5 h (szacunek) |
-| 6 | `2eca64b` | Pełne przesyłanie macierzy w każdym kroku, prawa strona i agregacja na CPU | Macierze na GPU między krokami, przesyłanie przyrostów, prawa strona na GPU, warunkowe tworzenie $\mathbf{A}$ | 2,3 · 10⁻¹³ K vs etap 5 | 73,6 s → 62,9 s; krok 4,80 mln węzłów ok. 1,89 s → 0,92 s; cały wydruk ok. 2–2,5 h (szacunek) |
+| 6 | `2eca64b` | Pełne przesyłanie macierzy w każdym kroku, prawa strona i agregacja na CPU | Macierze na GPU między krokami, przesyłanie przyrostów, prawa strona na GPU, warunkowe tworzenie $\mathbf{A}$ | 2,3 · 10⁻¹³ K vs etap 5 | 73,6 s → 62,9 s; krok 4,80 mln węzłów ok. 1,89 s → 0,92 s; cały wydruk zmierzony: 2 h 15 min (szacunek 2–2,5 h) |
 | 7 | `b7798a3` | Wizualizacja na CPU (matplotlib): ok. 21 s na klatkę, 12,7 s na obrót (klatka $t$ = 5000 s, 1,82 mln ścian) | Renderowanie VTK/PyVista na GPU, interpolacja temperatur na GPU, przebudowa geometrii tylko przy nowych elementach, szybsze wyszukiwanie ścian | Testy jednostkowe 8/8; kontrola wizualna; wartości temperatur bez zmian | Klatka ok. 21 s → 1,4–1,7 s; obrót 12,7 s → 0,06 s; wyszukiwanie ścian 2,48 s → 0,41 s |
