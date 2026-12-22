@@ -481,7 +481,7 @@ Przeniesienie rasteryzacji i interpolacji temperatur na GPU umożliwiło interak
 
 Od etapu 1 układy o rozmiarze do 20 000 niewiadomych rozwiązywano solverem bezpośrednim (`spsolve`, biblioteka SuperLU). Macierz układu zmienia się w każdym kroku, więc faktoryzacja wykonywana jest za każdym razem od nowa, a w bryle trójwymiarowej jej koszt szybko rośnie z liczbą niewiadomych wskutek wypełnienia (*fill-in*) czynników rozkładu.
 
-W przypadku głównym problem był niewidoczny, ponieważ duży wydruk szybko przekracza ten próg. Ujawnił go nowy przypadek testowy „klepsydra" (`gcode/test_hourglass_prusa.gcode`; w chwili opracowania tego punktu plik nie był jeszcze włączony do repozytorium): 72 warstwy, 24 448 elementów i 28 361 węzłów. Przez większość wydruku układ miał poniżej 20 000 niewiadomych, a jeden krok trwał ok. 2–2,5 s, czyli dłużej niż krok na GPU dla 4,80 mln węzłów w przypadku głównym (punkt 8.4).
+W przypadku głównym problem był niewidoczny, ponieważ duży wydruk szybko przekracza ten próg. Ujawnił go nowy przypadek testowy „klepsydra" (`gcode/test_hourglass_prusa.gcode`): 72 warstwy, 24 448 elementów i 28 361 węzłów. Przez większość wydruku układ miał poniżej 20 000 niewiadomych, a jeden krok trwał ok. 2–2,5 s, czyli dłużej niż krok na GPU dla 4,80 mln węzłów w przypadku głównym (punkt 8.4).
 
 ### 10.2. Wprowadzone zmiany
 
