@@ -1,0 +1,37 @@
+# Settings for gcode/test_hourglass_prusa.gcode: elements 0.45 x 0.45 x 0.2 mm (one line width x one layer).
+# Run: python -m fem3d.full_simulation test_hourglass_prusa.gcode --settings config/test_hourglass_settings.txt
+
+# width of singular finite element on each axis (mm)
+XWIDTH 0.45
+YWIDTH 0.45
+ZWIDTH 0.2
+
+# 3D printer dimentions (mm) — simulated domain, from bed origin (0,0,0)
+# 40 x 40 x 74 elements; base occupies cells 5..34 in X/Y, neck cells 17..22 (layers 30..41), 72 layers in total
+FULLX 18.0
+FULLY 18.0
+FULLZ 14.8
+
+# Material (SI — converted to mm-consistent units in read_settings)
+# W/(m*K)
+CONDUCTIVITY 0.13
+# W/(m^2*K)
+ALPHA 20
+# kg/m^3
+DENSITY 1240
+# J/(kg*K)
+SPECIFIC_HEAT 1800
+
+# Other
+
+# Celsius
+AMBIENT_TEMPERATURE 20
+EXTRUDE_TEMPERATURE 210
+BED_TEMPERATURE 60
+# for Gauss (2 by default)
+INTEGRATION_POINTS 2
+# seconds — target batch size for extrusion/travel process steps
+SIMULATION_TIME_STEP 2.0
+# seconds — hard stop (0 = run full G-code timeline)
+SIMULATION_TIME 0
+HISTORY_INTERVAL 30
