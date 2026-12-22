@@ -23,7 +23,7 @@ Model in short:
   ambient air (`ALPHA`) on every element face without an active neighbour, except faces
   lying on the bed.
 - **Solver**: sparse matrices updated incrementally as elements are added. Small systems
-  (up to 20 000 unknowns) use a direct sparse solve; larger ones use warm-started,
+  (up to 1 000 unknowns) use a direct sparse solve; larger ones use warm-started,
   Jacobi-preconditioned conjugate gradient (CG), on an NVIDIA GPU via CuPy when available
   (from 100 000 unknowns), otherwise on the CPU with SciPy.
 

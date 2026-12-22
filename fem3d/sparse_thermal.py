@@ -50,7 +50,8 @@ _HEX_OFFSETS = np.array(  # (dix, diy, diz) of the 8 HEX8 nodes, local order as 
 )
 
 # below this many unknowns a direct sparse solve is fast and exact; above, warm-started CG
-_DIRECT_SOLVE_MAX = 20_000
+# (3D fill-in makes the direct solve slow quickly: 0.6 s at 9.6k unknowns vs 0.01 s for CG)
+_DIRECT_SOLVE_MAX = 1_000
 _CG_RTOL = 1e-10
 # GPU CG pays off above roughly this many unknowns (measured on an RTX 2060 SUPER)
 _GPU_MIN_UNKNOWNS = 100_000
